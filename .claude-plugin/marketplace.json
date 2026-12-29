@@ -7,6 +7,11 @@
       "name": "quota-audit",
       "source": "./plugins/quota-audit",
       "description": "Checks whether 1% of your Claude Code or Codex quota still buys as much work as before."
+    },
+    {
+      "name": "upgrade-check",
+      "source": "./plugins/upgrade-check",
+      "description": "Before you upgrade Claude Code or Codex, checks whether the new version still sends your instructions to the model."
     }
   ]
 }
