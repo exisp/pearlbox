@@ -24,22 +24,25 @@ def main(argv=None) -> int:
     )
     parser.add_argument("--version", action="version", version=__version__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name, help_text in (("check", "show the result"), ("report", "write the evidence as Markdown")):
-        command = commands.add_parser(name, help=help_text)
+    check = commands.add_parser("check", help="show the result")
+    report = commands.add_parser("report", help="write the evidence as Markdown")
+    report.add_argument("-o", "--output", type=Path, help="write to a file instead of the screen")
+    for command in (check, report):
         command.add_argument(
             "--split",
             type=parse_day,
             metavar="YYYY-MM-DD",
             help="day to compare before and after (default: a week ago)",
         )
-        if name == "report":
-            command.add_argument("-o", "--output", type=Path, help="write to a file instead of the screen")
     setup = commands.add_parser("setup", help="start recording Claude Code percentages through its status line")
     setup.add_argument("--undo", action="store_true", help="put the previous status line back")
-    for name in ("hook", "refresh"):
-        commands.add_parser(name)
+    check.set_defaults(run=run_check)
+    report.set_defaults(run=run_report)
+    setup.set_defaults(run=run_setup)
+    commands.add_parser("hook").set_defaults(run=run_hook)
+    commands.add_parser("refresh").set_defaults(run=run_refresh)
     options = parser.parse_args(argv)
-    return globals()[f"run_{options.command}"](options)
+    return options.run(options)
 
 
 def parse_day(text: str) -> float:

@@ -1,7 +1,7 @@
 {
   "name": "pearlbox",
   "owner": { "name": "exisp", "url": "https://github.com/exisp" },
-  "metadata": { "description": "Small tools for people who live in coding agents." },
+  "metadata": { "description": "Small plugins for Claude Code and Codex." },
   "plugins": [
     {
       "name": "quota-audit",

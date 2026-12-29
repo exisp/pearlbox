@@ -5,9 +5,9 @@ import os
 from datetime import datetime, timedelta, timezone
 
 from . import __version__
-from .blocks import BLOCK_POINTS, MIXED, Meter
+from .blocks import BLOCK_POINTS, Meter
 from .pricing import TABLE
-from .verdict import GREW, MIN_BLOCKS, OUTSIDE, SHRUNK, STEADY, TOO_LITTLE, WORKLOAD, Finding, Period
+from .verdict import GREW, MIN_BLOCKS, MIN_CHANGE, OUTSIDE, SHRUNK, STEADY, TOO_LITTLE, WORKLOAD, Finding, Period
 
 TOOLS = {"claude": "Claude Code", "codex": "Codex"}
 REPORT_WEEKS = 12
@@ -19,12 +19,13 @@ TEXT = {
         STEADY: "no clear change",
         OUTSIDE: "can't tell: 1% looks {change} smaller, but {unseen} of the rise happened while nothing ran here",
         WORKLOAD: "can't tell: 1% looks {change} {direction}, but the share of cached tokens changed a lot too",
-        TOO_LITTLE: "not enough data: {before} blocks before, {after} since (needs {need} and {need})",
+        TOO_LITTLE: "{before} blocks before, {after} since",
         "smaller": "smaller",
         "larger": "larger",
         "before": "before",
         "since": "since {split}",
         "rate": "1% ≈ {tokens} tokens, ${dollars:.2f} at list prices",
+        "too_few": "Not enough data yet (needs {need} blocks on each side):",
         "empty": "Not enough quota readings yet to compare anything.",
         "setup": "Claude Code is not being recorded yet. Run /quota-audit:setup in Claude Code.",
         "unpriced": "Left out, no known price: {models}",
@@ -37,12 +38,13 @@ TEXT = {
         STEADY: "没有明显变化",
         OUTSIDE: "算不准：看着少了 {change}，但有 {unseen} 的额度是在本机没干活时涨的，可能花在网页或别的电脑上",
         WORKLOAD: "算不准：看着{direction}了 {change}，但缓存占比也变了很多，前后干的活不一样",
-        TOO_LITTLE: "数据还不够：之前 {before} 段，之后 {after} 段（各要 {need} 段）",
+        TOO_LITTLE: "之前 {before} 段，之后 {after} 段",
         "smaller": "少",
         "larger": "多",
         "before": "之前",
         "since": "{split} 起",
         "rate": "1% ≈ {tokens} token，按官网价值 ${dollars:.2f}",
+        "too_few": "数据还不够，暂时没法比（前后各要 {need} 段）：",
         "empty": "额度记录还太少，没法比较。",
         "setup": "Claude Code 还没开始记录，先在 Claude Code 里运行 /quota-audit:setup",
         "unpriced": "没有公开价格、没算进去的模型：{models}",
@@ -81,7 +83,7 @@ def meter_name(meter: Meter) -> str:
 def outcome(finding: Finding, lang: str) -> str:
     before, after = finding.before, finding.after
     if finding.outcome == TOO_LITTLE:
-        return TEXT[lang][TOO_LITTLE].format(before=len(before.blocks), after=len(after.blocks), need=MIN_BLOCKS)
+        return TEXT[lang][TOO_LITTLE].format(before=len(before.blocks), after=len(after.blocks))
     return TEXT[lang][finding.outcome].format(
         change=percent(finding.change),
         direction=TEXT[lang]["smaller" if finding.change < 0 else "larger"],
@@ -93,11 +95,17 @@ def summary(found, split: float, unpriced, recording: bool) -> str:
     lang = language()
     text = TEXT[lang]
     lines = []
+    too_few = [finding for finding in found if finding.outcome == TOO_LITTLE]
     for finding in found:
+        if finding in too_few:
+            continue
         lines += [f"{meter_name(finding.meter)} · {finding.setup}", f"  {outcome(finding, lang)}"]
         for label, side in ((text["before"], finding.before), (text["since"].format(split=day(split)), finding.after)):
-            if side.blocks:
-                lines.append(f"  {label}: " + text["rate"].format(tokens=short(side.tokens), dollars=side.rate))
+            lines.append(f"  {label}: " + text["rate"].format(tokens=short(side.tokens), dollars=side.rate))
+        lines.append("")
+    if too_few:
+        lines.append(text["too_few"].format(need=MIN_BLOCKS))
+        lines += [f"  {meter_name(f.meter)} · {f.setup}: {outcome(f, lang)}" for f in too_few]
         lines.append("")
     if not found:
         lines += [text["empty"], ""]
@@ -134,7 +142,8 @@ def report(found, histories, split: float) -> str:
         "types on one scale. The dollar figure is a yardstick, not a bill.",
         f"- History is cut into blocks of at least {BLOCK_POINTS} points, each starting and ending when the "
         "percentage ticks. Only blocks with the same model, client, speed and plan are compared.",
-        "- A change is reported when the median moved by 15% or more and the middle halves do not overlap.",
+        f"- A change is reported when the median moved by {percent(MIN_CHANGE)} or more and the middle "
+        "halves do not overlap.",
         "- Rises with no local activity around them are left out. Usage elsewhere at the very same time as "
         "local work cannot be told apart and would make 1% look smaller.",
         f"- quota-audit {__version__}. No prompts, paths or account details are included.",
@@ -155,7 +164,7 @@ def row(label: str, side: Period) -> str:
 def weekly(history, setup: str):
     weeks = {}
     for block in history.blocks:
-        if block.setup == setup != MIXED:
+        if block.setup == setup:
             date = datetime.fromtimestamp(block.start, timezone.utc).date()
             weeks.setdefault(date - timedelta(days=date.weekday()), []).append(block)
     lines = ["| Week of | Blocks | 1% bought (median) |", "| --- | --- | --- |"]

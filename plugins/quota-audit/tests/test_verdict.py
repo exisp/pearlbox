@@ -12,7 +12,6 @@ from quota_audit.render import report
 DAY = verdict.DAY
 START = 1_790_000_000.0
 SPLIT = START + 28 * DAY
-END = SPLIT + 7 * DAY
 WINDOW = 5 * 3600
 
 

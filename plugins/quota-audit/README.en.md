@@ -17,7 +17,9 @@ This example comes from simulated data. It is not a record of a real cut.
 
 ## Install
 
-Needs Python 3.9 or later and nothing else. Works on macOS and Linux. Windows is untested.
+Needs Python 3.9 or later and nothing else. Works on macOS and Linux.
+
+This is 0.1.0. It has been tested with simulated data and a mock server, not yet over time on a real subscription. Windows is untested.
 
 **Claude Code**
 
@@ -48,7 +50,7 @@ Just ask:
 
 Without a date, it compares the last 7 days with the 28 days before. It also checks in the background and tells you at the start of a session if 1% started to buy less. In Codex, trust the plugin's hook under `/hooks` first to get this alert.
 
-The report is Markdown with numbers and model names only. It has no prompts, file paths or account details.
+The report is Markdown with numbers and the names of models, clients and plans. It has no prompts, file paths or account details.
 
 ## How it works
 
@@ -60,14 +62,16 @@ The report is Markdown with numbers and model names only. It has no prompts, fil
 ## When it can't tell
 
 - **Quota spent elsewhere.** Web chat and other computers draw on the same quota, unseen from here. Rises while nothing ran locally are left out, and if there are too many the answer is "can't tell". Use elsewhere at the same moment as local work cannot be separated, and makes 1% look smaller.
-- **Claude Code percentages are only recorded in the terminal.** The desktop app and editor extensions show no status line. Their tokens are counted, but the percentage catches up when you next use the terminal.
+- **Claude Code percentages come from the status line.** Without one, as in `claude -p`, only tokens are counted and the percentage catches up when you next open the terminal interface. The desktop app and editor extensions are untested.
 - **Switching accounts** back and forth within one quota window mixes their usage.
 - **Models without a public price** are skipped and listed. Prices live in [`prices.json`](quota_audit/prices.json).
 - **Compressed Codex logs** (`.jsonl.zst`) need the `zstd` command.
 
 ## Your data
 
-Everything stays in `~/.quota-audit`, and the program makes no network connections. To uninstall, undo the setup first, then delete that folder.
+Everything stays in `~/.quota-audit`, and the program makes no network connections.
+
+Uninstall in this order: undo the setup, remove the plugin, then delete that folder. If the folder goes first, Claude Code's status line turns up empty.
 
 ## Development
 

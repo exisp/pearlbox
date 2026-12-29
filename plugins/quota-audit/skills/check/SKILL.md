@@ -3,7 +3,7 @@ name: check
 description: Check whether 1% of the user's Claude Code or Codex quota buys less work than before, or write a report of it. Use when they say their limit drains faster, suspect the quota was cut, or want evidence for a complaint.
 ---
 
-The program is `scripts/quota-audit` in this plugin, two folders above this file. Run it with `python3`.
+The program is `../../scripts/quota-audit`, relative to the folder of this file. Run it with `python3`.
 
 - `quota-audit check` compares the last 7 days with the 28 days before.
 - `quota-audit check --split 2026-12-01` compares before and after a day the user suspects.
