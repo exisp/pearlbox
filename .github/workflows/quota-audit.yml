@@ -1,0 +1,23 @@
+name: quota-audit
+on:
+  push:
+    branches: [main]
+    paths: [plugins/quota-audit/**, .github/workflows/quota-audit.yml]
+  pull_request:
+    paths: [plugins/quota-audit/**, .github/workflows/quota-audit.yml]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python: ["3.9", "3.14"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m unittest discover -s tests -t .
+        working-directory: plugins/quota-audit

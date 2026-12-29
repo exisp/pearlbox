@@ -1,0 +1,12 @@
+{
+  "name": "pearlbox",
+  "owner": { "name": "exisp", "url": "https://github.com/exisp" },
+  "metadata": { "description": "Small tools for people who live in coding agents." },
+  "plugins": [
+    {
+      "name": "quota-audit",
+      "source": "./plugins/quota-audit",
+      "description": "Checks whether 1% of your Claude Code or Codex quota still buys as much work as before."
+    }
+  ]
+}
