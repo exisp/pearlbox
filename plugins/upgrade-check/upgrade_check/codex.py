@@ -22,7 +22,11 @@ from .server import stand_in
 
 PACKAGE = "@openai/codex"
 COMMAND = "codex"
-MANAGED = ("/etc/codex",)  # see claude.py
+MANAGED = (  # see claude.py
+    "/etc/codex",
+    "/Library/Managed Preferences/com.openai.codex.plist",
+    "/Library/Managed Preferences/*/com.openai.codex.plist",
+)
 MARKERS = ("user-memory", "project-memory", "nested-memory", "user-skill", "project-skill", "developer-instructions")
 # Under any other name Codex leaves out the web tool, which is thousands of characters long. It waits for an MCP server
 # only if that is required.

@@ -23,7 +23,12 @@ from .server import stand_in
 PACKAGE = "@anthropic-ai/claude-code"
 COMMAND = "claude"
 # Where a company puts its own settings. They apply to every Claude Code on the computer, also to the ones tested here.
-MANAGED = ("/etc/claude-code", "/Library/Application Support/ClaudeCode")
+MANAGED = (
+    "/etc/claude-code",
+    "/Library/Application Support/ClaudeCode",
+    "/Library/Managed Preferences/com.anthropic.claudecode.plist",  # sent by a device management such as Jamf
+    "/Library/Managed Preferences/*/com.anthropic.claudecode.plist",
+)
 MARKERS = (
     "user-memory",
     "project-memory",

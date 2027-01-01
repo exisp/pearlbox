@@ -89,7 +89,7 @@ This is 0.1.1. It ran on 17 versions of Claude Code between 2.1.100 and 2.1.358 
 
 The programs under test run in a clean environment without your keys, accounts or settings. Their network proxy points at the stand-in, which refuses all outside connections. A trace of Claude Code 2.1.358 and Codex 0.180.0 showed connections to the local machine only. Only the download itself contacts npm.
 
-There is one exception. Settings that a company or administrator put on the computer, in folders such as `/etc/claude-code` and `/etc/codex`, cannot be avoided, and they may send the test requests to a company server. The requests hold nothing but test content. You get a warning before the check when there are such settings.
+There is one exception. Settings that a company or administrator put on the computer, in folders such as `/etc/claude-code` and `/etc/codex` or through the device management of a Mac, cannot be avoided, and they may send the test requests to a company server. The requests hold nothing but test content. You get a warning before the check when there are such settings.
 
 ## Development
 

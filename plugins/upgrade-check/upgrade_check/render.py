@@ -21,7 +21,7 @@ TEXT = {
         "limits": "Checked in non-interactive mode, without an account and without your own plugins and settings.",
         "newest": "{tool} {version} is already the newest version. Use --from to compare with an older one.",
         "missing": "{tool} was not found. Use --from to say which version you have.",
-        "managed": "{folder} holds settings of your company or administrator. They apply here too: they can change the "
+        "managed": "{place} holds settings of your company or administrator. They apply here too: they can change the "
         "result, and can send the test requests to your company's server.",
         "installing": "Downloading {tool} {old} and {new} into a temporary folder...",
         "failed": "{tool} {version} did not run: {reason}",
@@ -63,7 +63,7 @@ TEXT = {
         "limits": "以上是在非交互模式下测的，没有登录账号，也没有用你自己的插件和设置。",
         "newest": "{tool} {version} 已经是最新版。想和旧版比，用 --from 指定版本",
         "missing": "没找到 {tool}。用 --from 指定你在用的版本",
-        "managed": "{folder} 里有公司或管理员下发的设置，测试时也会生效：结果可能受影响，请求也可能发到公司的服务器",
+        "managed": "{place} 里有公司或管理员下发的设置，测试时也会生效：结果可能受影响，请求也可能发到公司的服务器",
         "installing": "正在把 {tool} {old} 和 {new} 下载到临时文件夹……",
         "failed": "{tool} {version} 没跑起来：{reason}",
         "user-memory": "个人的 {memory}",

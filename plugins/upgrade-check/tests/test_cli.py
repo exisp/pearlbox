@@ -57,6 +57,7 @@ class Command(unittest.TestCase):
         npm.write_text(NPM.format(python=sys.executable, root=self.root))
         npm.chmod(0o755)
         self.env = {"PATH": f"{self.root / 'bin'}:/usr/bin:/bin", "TMPDIR": str(self.work), "HOME": str(self.root)}
+        self.env["UPGRADE_CHECK_LANG"] = "en"
 
     def start(self, old, new):
         command = [sys.executable, str(PROGRAM), "codex", "--from", old, "--to", new]
@@ -102,11 +103,24 @@ class Command(unittest.TestCase):
                 self.assertEqual(len(runs), 4)
 
     def test_company_settings_are_noticed_even_if_they_cannot_be_listed(self):
-        self.assertFalse(cli.in_use(str(self.root / "missing")))
-        self.assertFalse(cli.in_use(str(self.work)))
-        self.assertTrue(cli.in_use(str(self.root)))
-        with mock.patch("os.listdir", side_effect=PermissionError):
-            self.assertTrue(cli.in_use(str(self.work)))
+        (self.root / "me").mkdir()
+        (self.root / "me" / "codex.plist").touch()
+        places = [str(self.root / name) for name in ("missing", "work", "bin", "*/codex.plist")]
+        options = argparse.Namespace(tool="codex", old="1.0.0", new="2.0.0", model=None)
+        facts = Facts(model="sol", start=1, tools=set())
+        for listdir, expected in (
+            (os.listdir, ["bin", "me/codex.plist"]),
+            (self.refuse, ["work", "bin", "me/codex.plist"]),
+        ):
+            with mock.patch.dict(os.environ, self.env), mock.patch("os.listdir", listdir):
+                with mock.patch.multiple(codex, MANAGED=places, probe=lambda *_: facts):
+                    with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as errors:
+                        cli.run(options)
+            warned = [line.split(" holds")[0] for line in errors.getvalue().splitlines() if "holds settings" in line]
+            self.assertEqual(warned, [str(self.root / name) for name in expected])
+
+    def refuse(self, place):
+        raise PermissionError(13, "Permission denied", place)
 
     def test_nothing_stays_behind_when_it_is_stopped(self):
         for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
@@ -135,6 +149,11 @@ class Command(unittest.TestCase):
                     npm.resolve("@openai/codex", version)
             program = npm.install("@openai/codex", "1.0.0", "codex", self.root / "app")
         self.assertIn("sleep", program.read_text())
+
+    def test_the_help_has_no_stray_signs(self):
+        with redirect_stdout(io.StringIO()) as help_, self.assertRaises(SystemExit):
+            cli.main(["--help"])
+        self.assertIn("25% or more", " ".join(help_.getvalue().split()))
 
     def test_it_works_outside_the_scratch_folder_of_an_agent(self):
         for folder, expected in (

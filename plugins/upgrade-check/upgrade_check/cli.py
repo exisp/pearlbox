@@ -7,6 +7,8 @@ import sys
 import tempfile
 import traceback
 from concurrent.futures import ThreadPoolExecutor, wait
+from glob import iglob
+from itertools import chain
 from pathlib import Path
 
 from . import __version__, claude, codex, render
@@ -23,7 +25,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         prog="upgrade-check",
         description="Compare what two versions of a coding agent send to the model. "
-        "Exit code: 0 fine, 1 something was lost or grew by 25%% or more, 2 the check did not run.",
+        "Exit code: 0 fine, 1 something was lost or grew by 25% or more, 2 the check did not run.",
     )
     parser.add_argument("--version", action="version", version=__version__)
     parser.add_argument("tool", choices=TOOLS)
@@ -62,9 +64,8 @@ def run(options) -> int:
         if versions[0] == versions[1]:
             print(render.say("newest", tool=name, version=versions[0]))
             return 0
-        for folder in agent.MANAGED:
-            if in_use(folder):
-                print(render.say("managed", folder=folder), file=sys.stderr)
+        for place in filter(in_use, chain(*map(iglob, agent.MANAGED))):
+            print(render.say("managed", place=place), file=sys.stderr)
         print(render.say("installing", tool=name, old=versions[0], new=versions[1]), file=sys.stderr)
 
         def check(version):
@@ -98,12 +99,11 @@ def run(options) -> int:
     return 1 if found.warning else 0
 
 
-def in_use(folder: str) -> bool:
+def in_use(place: str) -> bool:
+    """False for an empty folder."""
     try:
-        return bool(os.listdir(folder))
-    except (FileNotFoundError, NotADirectoryError):
-        return False
-    except OSError:  # a file in it may still be readable for someone who knows its name
+        return bool(os.listdir(place))
+    except OSError:  # a file, or a folder whose files may still be readable for someone who knows their names
         return True
 
 
