@@ -44,6 +44,11 @@ class Launch(unittest.TestCase):
 
 
 class StandIn(unittest.TestCase):
+    def test_it_does_not_look_up_names(self):
+        with mock.patch("socket.getfqdn", side_effect=AssertionError("slow on some Macs")):
+            with stand_in(lambda body: None) as (url, _):
+                self.assertRegex(url, r"^http://127\.0\.0\.1:\d+$")
+
     def test_it_records_what_it_answers_and_refuses_the_rest(self):
         with stand_in(lambda body: [{"type": "done"}] if "messages" in body else None) as (url, bodies):
             with urlopen(Request(url, b'{"stream": true, "messages": []}')) as reply:

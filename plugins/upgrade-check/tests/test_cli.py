@@ -68,8 +68,10 @@ class Command(unittest.TestCase):
 
     def test_nothing_stays_behind_when_it_is_stopped(self):
         for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            started = self.root / "started"
+            if started.exists():
+                started.unlink()
             with self.subTest(number), self.start("1.0.0", "2.0.0") as check:
-                started = self.root / "started"
                 deadline = time.time() + 30
                 while not (started.exists() and started.read_text().strip()) and time.time() < deadline:
                     time.sleep(0.05)
@@ -79,7 +81,6 @@ class Command(unittest.TestCase):
                 self.assertEqual(list(self.work.iterdir()), [])
                 with self.assertRaises(ProcessLookupError):
                     os.kill(int(started.read_text()), 0)
-                started.unlink()
 
     def test_versions_are_found_and_installed_with_any_npm(self):
         npm = Npm(self.root / "cache")
