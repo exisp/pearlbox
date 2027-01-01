@@ -18,11 +18,12 @@ MIN_CHANGE = 0.15
 MAX_UNSEEN_RISE = 0.10
 # Nobody outside knows what each kind of token weighs in the quota. When the work itself changed, a wrong weight
 # looks like a changed quota. So a change has to point the same way whether a kind of token counts half or twice its
-# price, and cached tokens nothing or twice, in every combination. Then it does so for the weights in between too.
-# In 821 large changes that came from other work alone, at most 0.5% was left.
+# price, and cached tokens nothing or twice, in every combination. Claude Code caches the main conversation for an
+# hour and subagents for 5 minutes. The list price of the first is 1.6 times that of the second, but measurements by
+# users say that the quota charges both alike, so that is tried too.
 WEIGHTS = [
-    {"input": fresh, "write_5m": written, "write_1h": written, "cache_read": cached, "output": output}
-    for fresh, written, cached, output in product((0.5, 2), (0.5, 2), (0, 2), (0.5, 2))
+    {"input": fresh, "write_5m": written, "write_1h": written * hour, "cache_read": cached, "output": output}
+    for fresh, written, hour, cached, output in product((0.5, 2), (0.5, 2), (1, 1 / 1.6), (0, 2), (0.5, 2))
 ]
 MIN_LEFT = 0.03
 
@@ -86,6 +87,15 @@ def findings(histories: dict, split: float, baseline_days: float = BASELINE_DAYS
     return result
 
 
+def mixed(histories: dict, found, split: float, baseline_days: float = BASELINE_DAYS):
+    """(meter, blocks of several models, all blocks) for each meter without a verdict. More data may not help there."""
+    decided = {finding.meter for finding in found if finding.outcome != TOO_LITTLE}
+    for meter, history in sorted(histories.items()):
+        setups = [block.setup for block in history.blocks if block.end >= split - baseline_days * DAY]
+        if MIXED in setups and meter not in decided:
+            yield meter, setups.count(MIXED), len(setups)
+
+
 def period(history: History, setup: str, start: float, end: float) -> Period:
     def points(rises):
         return sum(rise for t, rise in rises if start <= t < end)
@@ -109,7 +119,8 @@ def judge(before: Period, after: Period) -> str:
         return WORKLOAD
     if grew and any(new < old * (1 + MIN_LEFT) for old, new in sides):
         return WORKLOAD
-    # Work done elsewhere makes the local rate look worse, so it can fake a cut but not a raise.
-    if shrunk and after.unseen > before.unseen + MAX_UNSEEN_RISE:
+    # Work done elsewhere makes the local rate look worse. So more of it can fake a cut, and less of it a raise.
+    more_outside = after.unseen - before.unseen
+    if (more_outside if shrunk else -more_outside) > MAX_UNSEEN_RISE:
         return OUTSIDE
     return SHRUNK if shrunk else GREW

@@ -41,6 +41,19 @@ class Usage(NamedTuple):
     output: int
 
 
+UNKNOWN_SHAPE = (ValueError, KeyError, TypeError, AttributeError, OverflowError)  # what odd log lines raise
+
+
+def checked(row):
+    """The same row if each value fits its column. Raises one of UNKNOWN_SHAPE otherwise."""
+    for value, kind in zip(row, type(row).__annotations__.values()):
+        if kind is str:
+            value.encode()
+        elif not abs(value) < 2**63:
+            raise ValueError(f"not a number that fits: {value}")
+    return row
+
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS samples (
   tool TEXT, "limit" TEXT, minutes INTEGER, plan TEXT, account TEXT,
@@ -57,7 +70,24 @@ CREATE TABLE IF NOT EXISTS logs (name TEXT PRIMARY KEY, size INTEGER, mtime REAL
 """
 # 0.1.0 kept plain paths in a table of this name, and may still do so from the plugin of the other tool.
 OLD_FILES = "SELECT 1 FROM sqlite_master WHERE name = 'files'"
-UPGRADE = "DROP TABLE files; UPDATE usage SET speed = 'standard' WHERE speed = 'default'; VACUUM;"
+UPGRADE = """
+PRAGMA secure_delete = ON;
+BEGIN IMMEDIATE;
+DROP TABLE IF EXISTS files;
+UPDATE usage SET speed = 'standard' WHERE speed = 'default';
+COMMIT;
+VACUUM;
+"""
+# A streamed response is logged several times, and the last line has the final output count. The log of a forked session
+# repeats responses of its parent, sometimes with zeros and the wrong speed.
+ADD_USAGE = """
+INSERT INTO usage VALUES (?,?,?,?,?,?,?,?,?,?,?)
+ON CONFLICT (tool, id) DO UPDATE SET
+  input = max(input, excluded.input), write_5m = max(write_5m, excluded.write_5m),
+  write_1h = max(write_1h, excluded.write_1h), cache_read = max(cache_read, excluded.cache_read),
+  output = max(output, excluded.output), t = min(t, excluded.t),
+  speed = CASE WHEN excluded.output >= output THEN excluded.speed ELSE speed END
+"""
 FREE = "free"  # the speed of work that costs no quota
 
 
@@ -92,12 +122,7 @@ class Ledger:
         """Store what one log file holds. Reading the same file twice changes nothing."""
         with self.db:
             self.db.executemany("INSERT OR IGNORE INTO samples VALUES (?,?,?,?,?,?,?,?)", samples)
-            # A streamed response is logged several times; the last line has the final output count.
-            self.db.executemany(
-                "INSERT INTO usage VALUES (?,?,?,?,?,?,?,?,?,?,?) "
-                "ON CONFLICT (tool, id) DO UPDATE SET output = max(output, excluded.output), speed = excluded.speed",
-                usages,
-            )
+            self.db.executemany(ADD_USAGE, usages)
             self.db.execute("INSERT OR REPLACE INTO logs VALUES (?,?,?)", file)
 
     def samples(self, since: float):

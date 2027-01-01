@@ -1,7 +1,7 @@
 """Put the recorder in front of the user's Claude Code status line, and take it out again.
 
 The new command carries the user's own command as its last argument, so each settings file keeps its own. It runs
-that command itself when the recorder or Python is gone, for example after the data folder was deleted.
+that command itself when the recorder or a working Python is gone, for example after the data folder was deleted.
 """
 
 import json
@@ -22,7 +22,8 @@ NAME = "quota-audit"
 SESSION_DAYS = 30
 # $1 is the Python that ran the setup, $2 the recorder, $3 the user's own command.
 SCRIPT = (
-    'p=$1; [ -x "$p" ] || p=$(command -v python3); [ -n "$p" ] && [ -f "$2" ] && exec "$p" "$2" "$3"; exec sh -c "$3"'
+    'p=$1; [ -x "$p" ] || { p=$(command -v python3) && "$p" -c "" >/dev/null 2>&1 || p=; }; '
+    '[ -n "$p" ] && [ -f "$2" ] && exec "$p" "$2" "$3"; exec sh -c "$3"'
 )
 
 
@@ -45,8 +46,8 @@ def install() -> bool:
         return False
     settings["statusLine"] = {"type": "command", **line, "command": command}
     write_settings(settings)
-    if backup_path().exists():
-        backup_path().chmod(0o600)  # 0.1.0 let everyone read it
+    if not old_original().exists():  # so that an undo by 0.1.0 gives the user's own line back too
+        old_original().write_text(json.dumps({"original": {**line, "command": own} if own else None}), encoding="utf-8")
     return True
 
 
@@ -67,12 +68,17 @@ def uninstall() -> bool:
 def advice():
     """The message for a user whose status line is not as it should be, or None."""
     try:
-        line = read_settings().get("statusLine") or {}
+        settings = read_settings()
     except CannotChange:
         return "setup"
+    line = settings.get("statusLine") or {}
+    if settings.get("disableAllHooks"):
+        return "line_off"
     if set_up_by_0_1_0(line):
         return "setup_again"
-    return None if own_command(line) is not None and (home() / COPY).exists() else "setup"
+    # A settings file that is shared between computers may name the recorder of another one.
+    ours = own_command(line) is not None and Path(split(line)[5]) == home() / COPY
+    return None if ours and (home() / COPY).exists() else "setup"
 
 
 def own_command(line: dict):
@@ -82,10 +88,13 @@ def own_command(line: dict):
         return words[6]
     if not set_up_by_0_1_0(line):
         return None
-    for path, key in ((home() / "statusline.json", "original"), (backup_path(), "statusLine")):
+    # The first is next to these settings, the second is shared by all of them.
+    for path, key in ((backup_path(), "statusLine"), (old_original(), "original")):
         try:
-            return (json.loads(path.read_text(encoding="utf-8"))[key] or {}).get("command") or ""
-        except (OSError, ValueError, KeyError):
+            own = json.loads(path.read_text(encoding="utf-8")).get(key) or {}
+            if not set_up_by_0_1_0(own):
+                return own.get("command") or ""
+        except (OSError, ValueError, AttributeError):
             continue
     return ""
 
@@ -109,6 +118,7 @@ def python() -> str:
 
 def refresh() -> None:
     """After a plugin update, bring the copied recorder up to date. Forget sessions that ended long ago."""
+    close_backup()
     copy = home() / COPY
     if copy.exists() and copy.read_bytes() != SOURCE.read_bytes():
         shutil.copyfile(SOURCE, copy)
@@ -122,8 +132,19 @@ def settings_path() -> Path:
 
 
 def backup_path() -> Path:
-    """What 0.1.0 left behind."""
+    """The settings as they were before 0.1.0 changed them."""
     return config_dir() / "settings.json.before-quota-audit"
+
+
+def close_backup() -> None:
+    """0.1.0 let everyone read it."""
+    if backup_path().exists():
+        backup_path().chmod(0o600)
+
+
+def old_original() -> Path:
+    """Where 0.1.0 kept the user's own status line."""
+    return home() / "statusline.json"
 
 
 def read_settings() -> dict:
@@ -151,3 +172,4 @@ def write_settings(settings: dict) -> None:
         out.write(json.dumps(settings, indent=2, ensure_ascii=False) + "\n")
     fresh.chmod(mode)
     fresh.replace(path)
+    close_backup()

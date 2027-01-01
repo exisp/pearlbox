@@ -60,18 +60,18 @@ The report is Markdown with numbers and the names of models, clients and plans. 
 2. **Blocks.** Vendors mostly show whole percentages, so a single percent is too coarse. Each block spans at least 5 points and starts and ends when the number ticks.
 3. **Like with like.** Only blocks with the same model, client, speed and plan are compared. A block with more than a tenth of another model is not used.
 4. **Clear changes only.** It takes 8 blocks on at least 3 days on each side, a median that moved by 15% or more, and middle halves that do not overlap.
-5. **A second yardstick.** Nobody outside knows how much each kind of token weighs in the quota. So every kind is counted at half and at twice its price, cached tokens at nothing and at twice, in every combination. Only if all of them show a drop of at least 3% does the answer say "shrunk". Otherwise it is "can't tell".
+5. **A second yardstick.** Nobody outside knows how much each kind of token weighs in the quota. So every kind is counted at half and at twice its price, cached tokens at nothing and at twice, in every combination. Claude Code caches for 5 minutes in subagents and for an hour in the main conversation, which costs 60% more on the price list but perhaps not in the quota, so that is tried as well. Only if all of them show a drop of at least 3% does the answer say "shrunk". Otherwise it is "can't tell".
 
-In a simulation of 480 users with an unchanged quota, checked every 6 hours for three months, two thirds of them with weights that differ from the price list, nobody was wrongly told "shrunk" and one was wrongly told "grew".
+In a simulation, 480 users with an unchanged quota were checked every 6 hours for three months. They moved between kinds of work, used subagents a lot or not at all, and two thirds of them had weights that differ from the price list. None was wrongly told "shrunk" or "grew".
 
-The price is that it misses real cuts. With similar work, and real weights not far from the price list, a smaller 5-hour quota was found this often:
+The price is that it misses real cuts. With similar work, a smaller 5-hour quota was found this often:
 
 | Cut by | One week later | Three weeks later |
 | --- | --- | --- |
-| A third | 63% to 72% | 83% to 87% |
-| A quarter | 47% to 50% | 68% to 75% |
+| A third | 50% to 65% | 65% to 75% |
+| A quarter | 40% | 60% |
 
-If cached tokens turn out to be free, or the real weights are far from the price list, it is only about 40% and 30% even three weeks later. The weekly quota moves slowly, so one week often gives too little data and the answer is "not enough data": compare around the same date again a few weeks later. If the quota shrinks while your work changes too, the answer is mostly "can't tell".
+That is for weights not far from the price list. If cached tokens turn out to be free, or the weights are far off, it is about 45% and 30% after three weeks. The weekly quota moves slowly, so one week often gives too little data and the answer is "not enough data". Compare around the same date again a few weeks later: the chance is then a little better than for the 5-hour quota. If the quota shrinks while your work changes too, the answer is mostly "can't tell".
 
 ## When it can't tell
 
@@ -79,7 +79,7 @@ If cached tokens turn out to be free, or the real weights are far from the price
 - **Work paid for outside the quota.** On some plans Fable, for example, bills to usage credits. Below a tenth of the work it goes unnoticed and makes 1% look larger.
 - **Since 14 December 2026 the Codex quota covers chats too.** On Plus, Pro and Business, ChatGPT chats other than Instant [share the allowance](https://learn.chatgpt.com/docs/whats-new/chat-and-work) with Codex. In a comparison across that day, "shrunk" may only mean that your chats now count.
 - **Some calls are not in the logs.** The safety check of auto mode, session titles and web search in Claude Code, and session titles in Codex, call a model without a trace in the local logs. When their share changes, the result shifts.
-- **Claude Code percentages come from the status line.** Without one, as in `claude -p`, only tokens are counted and the percentage catches up when you next open the terminal interface. A project that sets its own status line is not recorded either. The desktop app and editor extensions are untested.
+- **Claude Code percentages come from the status line.** Without one, as in `claude -p`, only tokens are counted and the percentage catches up when you next open the terminal interface. A project that sets its own status line is not recorded either. If computers with different home folders share one `settings.json`, only the one that ran the setup last records. The desktop app and editor extensions are untested.
 - **Switching accounts** back and forth within one quota window mixes their usage.
 - **Models without a public price** are skipped and listed. Prices live in [`prices.json`](quota_audit/prices.json).
 - **Compressed Codex logs** (`.jsonl.zst`) need the `zstd` command.
@@ -88,7 +88,7 @@ If cached tokens turn out to be free, or the real weights are far from the price
 
 Everything stays in `~/.quota-audit`, and the program makes no network connections.
 
-Uninstall in this order: undo the setup, remove the plugin, then delete that folder. In another order nothing breaks: your own status line keeps showing, but `settings.json` still holds the command of this plugin. A setup made by 0.1.0 lacks this protection until you run the setup once more; a check reminds you.
+Uninstall in this order: undo the setup, remove the plugin, then delete that folder. In another order nothing breaks: your own status line keeps showing, but `settings.json` still holds the command of this plugin. A setup made by 0.1.0 lacks this protection until you run the setup once more; a check reminds you. If the plugin is in both Claude Code and Codex, update both before you undo the setup.
 
 ## Development
 

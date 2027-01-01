@@ -5,7 +5,7 @@ import os
 from datetime import datetime
 from pathlib import Path
 
-from .ledger import Ledger, Sample, Usage, home
+from .ledger import UNKNOWN_SHAPE, Ledger, Sample, Usage, checked, home
 
 WINDOWS = {"five_hour": 300, "seven_day": 10080}
 
@@ -14,17 +14,23 @@ def config_dir() -> Path:
     return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
 
 
-def scan(ledger: Ledger, newer_than: float) -> None:
+def scan(ledger: Ledger, newer_than: float) -> list:
+    """Returns the logs that this user may not read."""
+    locked = []
     # Model calls outside the conversation, such as /compact, are not in the transcript but in a .record file.
     for pattern, read in (("*.jsonl", read_transcript), ("*.jsonl.record", read_calls)):
         for path in sorted((config_dir() / "projects").rglob(pattern)):
-            file = ledger.unread(path, newer_than)
-            if file:
-                ledger.add(file, [], read(path))
+            try:
+                file = ledger.unread(path, newer_than)
+                if file:
+                    ledger.add(file, [], read(path))
+            except PermissionError:
+                locked.append(path)
     recorded = home() / "claude-samples.jsonl"
     file = ledger.unread(recorded)
     if file:
         ledger.add(file, read_samples(recorded), [])
+    return locked
 
 
 def each_line(path: Path, marker: str, read):
@@ -34,8 +40,8 @@ def each_line(path: Path, marker: str, read):
             if marker not in line:
                 continue
             try:
-                found = list(read(json.loads(line)))
-            except (ValueError, KeyError, TypeError, AttributeError):  # also a line cut short by a crash
+                found = [checked(row) for row in read(json.loads(line))]
+            except UNKNOWN_SHAPE:  # also a line cut short by a crash
                 continue
             yield from found
 

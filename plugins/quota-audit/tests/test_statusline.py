@@ -122,6 +122,27 @@ class StatusLine(unittest.TestCase):
         self.program("setup", "--undo")
         self.assertEqual(self.line()["command"], own)
 
+    def test_the_users_own_line_survives_a_python_that_does_not_work(self):
+        self.settings.write_text(json.dumps({"statusLine": {"type": "command", "command": "echo mine"}}))
+        self.program("setup")
+        command = self.line()["command"].replace(shlex.quote(python()), "/gone/python3")
+        self.settings.write_text(json.dumps({"statusLine": {"command": command}}))
+        broken = self.path_without_python() / "python3"  # like the one of macOS without its developer tools
+        broken.write_text("#!/bin/sh\necho xcode-select: error: invalid active developer path\nexit 1\n")
+        broken.chmod(0o755)
+        self.assertEqual(self.draw(json.dumps(STATUS), PATH=f"{broken.parent}:/usr/bin:/bin"), "mine")
+
+    def test_check_notices_why_nothing_is_recorded(self):
+        self.program("setup")
+        self.assertNotIn("setup", self.program("check"))
+        there = self.settings.read_text()
+        self.settings.write_text(there.replace("my data", "data of another computer"))
+        self.assertIn("/quota-audit:setup", self.program("check"))
+        self.settings.write_text(json.dumps({**json.loads(there), "disableAllHooks": True}))
+        for command in ("setup", "check"):
+            self.assertIn("disableAllHooks", self.program(command))
+            self.assertNotIn("Recording", self.program(command))
+
     def path_without_python(self):
         folder = self.root / "bin"
         folder.mkdir()
@@ -139,6 +160,17 @@ class StatusLine(unittest.TestCase):
         self.program("setup", "--undo")
         self.assertEqual(self.line()["command"], "echo personal")
         self.assertIn("recorder.py", (other / "settings.json").read_text())
+
+    def test_two_configurations_set_up_by_0_1_0_get_their_own_lines_back(self):
+        mine, work = ({"type": "command", "command": f"echo {text}"} for text in ("mine", "work"))
+        for own, other in ((mine, work), (mine, None), (None, work)):
+            for steps in ((["--undo"],), ([], ["--undo"])):
+                folder, backup = self.set_up_by_0_1_0(own)
+                (folder / "statusline.json").write_text(json.dumps({"original": other}))  # the second setup
+                for step in steps:
+                    self.program("setup", *step)
+                self.assertEqual(json.loads(self.settings.read_text()), {"statusLine": own} if own else {})
+                backup.unlink()
 
     def test_settings_stay_as_private_as_they_were(self):
         for mode in (0o600, 0o640):
@@ -173,6 +205,7 @@ class StatusLine(unittest.TestCase):
         (folder / "recorder.py").write_text("print('old')")
         backup = self.settings.with_name("settings.json.before-quota-audit")
         backup.write_text(json.dumps({"statusLine": own} if own else {}))
+        backup.chmod(0o644)
         line = {**(own or {"type": "command"}), "command": shlex.join([sys.executable, str(folder / "recorder.py")])}
         self.settings.write_text(json.dumps({"statusLine": line}))
         return folder, backup
@@ -181,11 +214,12 @@ class StatusLine(unittest.TestCase):
         for own in ({"type": "command", "command": "echo mine", "padding": 1}, None):
             back = {"statusLine": own} if own else {}
             for steps in ((["--undo"],), ([], ["--undo"])):
-                self.set_up_by_0_1_0(own)
+                _, backup = self.set_up_by_0_1_0(own)
                 self.assertIn("/quota-audit:setup once more", self.program("check"))
                 for step in steps:
                     self.program("setup", *step)
                 self.assertEqual(json.loads(self.settings.read_text()), back)
+                self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
 
             folder, _ = self.set_up_by_0_1_0(own)
             shutil.rmtree(folder)
@@ -194,13 +228,21 @@ class StatusLine(unittest.TestCase):
 
     def test_0_1_0_in_the_other_tool_does_no_harm_after_the_setup(self):
         folder, backup = self.set_up_by_0_1_0({"type": "command", "command": "echo mine"})
-        backup.chmod(0o644)
-        self.program("setup")
+        self.program("refresh")
         self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+        self.program("setup")
         (folder / "recorder.py").write_text("print('put back by the other plugin')")
         self.assertEqual(self.draw(json.dumps(STATUS)), "mine")
         self.assertEqual(len(self.recorded()), 1)
         self.assertNotIn("/quota-audit:setup", self.program("check"))
+
+    def test_0_1_0_in_the_other_tool_can_undo_the_setup(self):
+        for own in ({"type": "command", "command": "echo mine", "padding": 1}, None):
+            self.settings.write_text(json.dumps({"statusLine": own} if own else {}))
+            self.program("setup")
+            saved = self.root / "my data" / "statusline.json"  # which 0.1.0 puts back
+            self.assertEqual(json.loads(saved.read_text()), {"original": own})
+            saved.unlink()
 
     def test_check_works_on_an_empty_machine(self):
         self.assertIn("/quota-audit:setup", self.program("check"))

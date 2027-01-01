@@ -14,7 +14,7 @@ from . import __version__, claude, codex, render, statusline
 from .blocks import histories
 from .ledger import Ledger, home
 from .pricing import cost
-from .verdict import BASELINE_DAYS, DAY, RECENT_DAYS, SHRUNK, findings
+from .verdict import BASELINE_DAYS, DAY, RECENT_DAYS, SHRUNK, findings, mixed
 
 LOOK_BACK_DAYS = 90
 REFRESH_HOURS = 6
@@ -61,16 +61,26 @@ def parse_day(text: str) -> float:
 
 
 def audit(split: float):
-    """Read new logs, then compare the two sides of `split`."""
+    """Read new logs, then compare the two sides of `split`. The third part of the answer is what had to be left out:
+    (name of a text, its values)."""
     ledger = Ledger()
-    since = min(time.time() - LOOK_BACK_DAYS * DAY, split - BASELINE_DAYS * DAY)
-    claude.scan(ledger, since)
-    codex.scan(ledger, since)
+    start = split - BASELINE_DAYS * DAY
+    since = min(time.time() - LOOK_BACK_DAYS * DAY, start)
+    locked = claude.scan(ledger, since) + codex.scan(ledger, since)
     usage = {tool: ledger.usage(tool, since) for tool in render.TOOLS}
     history = histories(ledger.samples(since), usage)
     ledger.db.close()
-    unpriced = sorted({u.model for tool in usage for u in usage[tool] if u.t >= split and cost(u) is None})
-    return findings(history, split), history, unpriced
+    found = findings(history, split)
+    left_out = [
+        (render.MIXED, {"meter": render.meter_name(meter), "count": count, "total": total})
+        for meter, count, total in mixed(history, found, split)
+    ]
+    unpriced = sorted({u.model for tool in usage for u in usage[tool] if u.t >= start and cost(u) is None})
+    if unpriced:
+        left_out.append((render.UNPRICED, {"models": ", ".join(unpriced)}))
+    if locked:
+        left_out.append((render.LOCKED, {"count": len(locked), "path": locked[0]}))
+    return found, history, left_out
 
 
 def a_week_ago() -> float:
@@ -79,16 +89,15 @@ def a_week_ago() -> float:
 
 def run_check(options) -> int:
     split = options.split or a_week_ago()
-    found, _, unpriced = audit(split)
+    found, _, left_out = audit(split)
     advice = statusline.advice() if claude.config_dir().exists() else None
-    print(render.summary(found, split, unpriced, render.say(advice, home=home()) if advice else ""))
+    print(render.summary(found, split, left_out, render.say(advice, home=home()) if advice else ""))
     return 0
 
 
 def run_report(options) -> int:
     split = options.split or a_week_ago()
-    found, history, _ = audit(split)
-    text = render.report(found, history, split)
+    text = render.report(*audit(split), split)
     if options.output:
         options.output.write_text(text, encoding="utf-8")
         print(options.output)
@@ -100,7 +109,11 @@ def run_report(options) -> int:
 def run_setup(options) -> int:
     if options.undo:
         print("Status line restored." if statusline.uninstall() else "The recorder was not installed.")
-    elif statusline.install():
+        return 0
+    changed = statusline.install()
+    if statusline.advice() == "line_off":
+        print(render.say("line_off"))
+    elif changed:
         print(f"Recording. Settings changed: {statusline.settings_path()}\nTo undo: run setup again with --undo")
     else:
         print("Already recording.")
@@ -152,7 +165,9 @@ def load(path: Path) -> dict:
 def run_refresh(_) -> int:
     """Update the ledger and leave an alert for the next session, at most once a week per meter."""
     statusline.refresh()
-    found, _, _ = audit(a_week_ago())
+    found, _, left_out = audit(a_week_ago())
+    if render.LOCKED in dict(left_out):  # work that is missing looks like a smaller quota
+        return 0
     told_path = home() / "told.json"
     told = load(told_path)
     fresh = [

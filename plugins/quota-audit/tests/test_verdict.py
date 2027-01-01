@@ -1,16 +1,19 @@
 """A pretend vendor with a known quota: the audit has to find what we built in, and nothing else."""
 
+import io
 import os
 import random
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
 from unittest import mock
 
 from quota_audit import cli, verdict
 from quota_audit.blocks import Block, histories
 from quota_audit.ledger import Ledger, Sample, Usage
 from quota_audit.pricing import KINDS, cost, costs
-from quota_audit.render import report
+from quota_audit.render import report, summary
 
 DAY = verdict.DAY
 START = 1_790_000_000.0
@@ -102,6 +105,16 @@ class Verdict(unittest.TestCase):
             vendor.work_day(day, rate=0.30 if day < 28 else 0.20, outside=0 if day < 28 else 15)
         self.assertEqual(only(vendor.audit()).outcome, verdict.OUTSIDE)
 
+    def test_a_raise_is_not_claimed_when_much_was_used_elsewhere_before(self):
+        vendor = Vendor()
+        for day in range(35):
+            vendor.work_day(day, rate=0.20 if day < 28 else 0.30, outside=15 if day < 28 else 0)
+        found = vendor.audit()
+        self.assertEqual(only(found).outcome, verdict.OUTSIDE)
+        with mock.patch.dict(os.environ, {"QUOTA_AUDIT_LANG": "en"}):
+            text = summary(found, SPLIT)
+        self.assertRegex(text, rf"looks \d+% larger, but before, {only(found).before.unseen:.0%} of the rise")
+
     def test_a_rise_during_a_break_is_noticed_although_the_old_reading_was_repeated(self):
         vendor = Vendor()
         for day in range(35):
@@ -125,6 +138,13 @@ class Verdict(unittest.TestCase):
                 finding = only(vendor.audit())
                 self.assertGreater(abs(finding.change), verdict.MIN_CHANGE)
                 self.assertEqual(finding.outcome, verdict.WORKLOAD)
+
+    def test_work_that_moves_to_subagents_is_not_mistaken_for_a_cut(self):
+        # Their cache is written for 5 minutes instead of an hour. That is cheaper on the price list, perhaps not here.
+        main, moved = eight_days(write_1h=16, output=4), eight_days(write_5m=10, output=4)
+        self.assertEqual(verdict.judge(main, moved), verdict.WORKLOAD)
+        self.assertEqual(verdict.judge(moved, main), verdict.WORKLOAD)
+        self.assertEqual(verdict.judge(main, eight_days(write_1h=10, output=2.5)), verdict.SHRUNK)
 
     def test_a_change_that_nearly_vanishes_with_other_weights_is_not_claimed(self):
         for kind, amount, output, real in (
@@ -199,7 +219,7 @@ class Verdict(unittest.TestCase):
         vendor = Vendor()
         for day in range(35):
             vendor.work_day(day, rate=0.30 if day < 28 else 0.20)
-        text = report(vendor.audit(), vendor.histories, SPLIT)
+        text = report(vendor.audit(), vendor.histories, [], SPLIT)
         self.assertRegex(text, r"SHRUNK: 1% buys 3\d% less")
         self.assertIn("claude-opus-5-6 via cli", text)
 
@@ -217,6 +237,55 @@ class Command(unittest.TestCase):
                 ledger.db.close()
                 found, _, _ = cli.audit(SPLIT)
         self.assertEqual(only(found).outcome, verdict.SHRUNK)
+
+    def run_with(self, vendor, *command, locked=()):
+        """What the program prints for the samples and the usage of this vendor."""
+        with tempfile.TemporaryDirectory() as folder:
+            places = {name: folder for name in ("QUOTA_AUDIT_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME")}
+            with mock.patch.dict(os.environ, {**places, "QUOTA_AUDIT_LANG": "en"}):
+                ledger = Ledger()
+                ledger.add(("f", 1, 1), vendor.samples, vendor.usage)
+                ledger.db.close()
+                with mock.patch("time.time", return_value=START + 35 * DAY), redirect_stdout(io.StringIO()) as out:
+                    with mock.patch("quota_audit.codex.scan", return_value=list(locked)):
+                        self.assertEqual(cli.main(command), 0)
+            alert = Path(folder) / "alert.json"
+            return out.getvalue() + (alert.read_text() if alert.exists() else "")
+
+    def test_what_was_left_out_is_named_with_the_reason(self):
+        vendor = Vendor()
+        for day in range(35):
+            vendor.work_day(day, rate=0.30)
+        for name, model, reason in (
+            (
+                "half of it with a second model",
+                "claude-sonnet-5-6",
+                r"Claude Code 5h \[max\]: (\d+) of \1 blocks left out",
+            ),
+            ("without a price, only before the split", "who-knows", "no known price: who-knows"),
+        ):
+            with self.subTest(name):
+                other = Vendor()
+                other.samples = vendor.samples
+                other.usage = [
+                    usage._replace(model=model) if i % 2 and (model != "who-knows" or usage.t < SPLIT) else usage
+                    for i, usage in enumerate(vendor.usage)
+                ]
+                for command in ("check", "report"):
+                    self.assertRegex(self.run_with(other, command), reason)
+                self.assertNotIn("Not enough quota readings", self.run_with(other, "check"))
+
+    def test_logs_that_cannot_be_read_are_named_and_silence_the_alert(self):
+        vendor = Vendor()
+        for day in range(35):
+            vendor.work_day(day, rate=0.30 if day < 28 else 0.20)
+        locked = [Path("/secret/log.jsonl")]
+        self.assertIn("1 logs, such as /secret/log.jsonl", self.run_with(vendor, "check", locked=locked))
+        text = self.run_with(vendor, "report", locked=locked)
+        self.assertIn("no permission to read: 1 logs", text)
+        self.assertNotIn("secret", text)
+        self.assertIn("now buys", self.run_with(vendor, "refresh"))
+        self.assertEqual(self.run_with(vendor, "refresh", locked=locked), "")
 
 
 if __name__ == "__main__":

@@ -24,12 +24,16 @@ from .verdict import (
 TOOLS = {"claude": "Claude Code", "codex": "Codex"}
 REPORT_WEEKS = 12
 
+MIXED, UNPRICED, LOCKED = "mixed", "unpriced", "locked"  # why something was left out
+
 TEXT = {
     "en": {
         SHRUNK: "SHRUNK: 1% buys {change} less than before",
         GREW: "GREW: 1% buys {change} more than before",
         STEADY: "no clear change",
         OUTSIDE: "can't tell: 1% looks {change} smaller, but {unseen} of the rise happened while nothing ran here",
+        "outside_before": "can't tell: 1% looks {change} larger, but before, {unseen} of the rise happened while "
+        "nothing ran here",
         WORKLOAD: "can't tell: 1% looks {change} {direction}, but the mix of tokens changed too, which may explain it",
         TOO_LITTLE: "{before} blocks on {before_days} days before, {after} on {after_days} since",
         "smaller": "smaller",
@@ -42,7 +46,13 @@ TEXT = {
         "setup": "Claude Code is not being recorded yet. Run /quota-audit:setup in Claude Code.",
         "setup_again": "Run /quota-audit:setup once more: your status line still has the setup of version 0.1.0, "
         "and would break if {home} were deleted.",
-        "unpriced": "Left out, no known price: {models}",
+        "line_off": "Claude Code shows no status line while disableAllHooks is on in settings.json, so nothing can be "
+        "recorded.",
+        MIXED: "{meter}: {count} of {total} blocks left out, because over a tenth of the work in them came from "
+        "another model or client. Only stretches that stay with one can be compared.",
+        UNPRICED: "Left out, no known price: {models}",
+        LOCKED: "Left out, no permission to read: {count} logs, such as {path}. Without the work in them, 1% looks "
+        "smaller than it is.",
         "access": "It has to read the logs and settings of Claude Code and Codex and write to {home}. "
         "In a sandbox, allow this command to run outside it.",
         "alert": "quota-audit: {meter}, {setup}: 1% now buys {change} less than before. "
@@ -53,6 +63,7 @@ TEXT = {
         GREW: "变多了：同样 1% 比之前多换 {change}",
         STEADY: "没有明显变化",
         OUTSIDE: "算不准：看着少了 {change}，但有 {unseen} 的额度是在本机没干活时涨的，可能花在网页或别的电脑上",
+        "outside_before": "算不准：看着多了 {change}，但之前有 {unseen} 的额度是在本机没干活时涨的，可能花在别处",
         WORKLOAD: "算不准：看着{direction}了 {change}，但缓存、输出这些 token 的比例也变了，可能是干的活不一样",
         TOO_LITTLE: "之前 {before} 段、{before_days} 天，之后 {after} 段、{after_days} 天",
         "smaller": "少",
@@ -64,7 +75,10 @@ TEXT = {
         "empty": "额度记录还太少，没法比较。",
         "setup": "Claude Code 还没开始记录，先在 Claude Code 里运行 /quota-audit:setup",
         "setup_again": "请再运行一次 /quota-audit:setup：状态栏用的还是 0.1.0 的设置，删掉 {home} 就会坏",
-        "unpriced": "没有公开价格、没算进去的模型：{models}",
+        "line_off": "settings.json 里开了 disableAllHooks，Claude Code 不显示状态栏，所以没法记录",
+        MIXED: "{meter}：{total} 段里有 {count} 段没算，因为混进了一成以上别的模型或客户端。一段时间只用一个才能比",
+        UNPRICED: "没有公开价格、没算进去的模型：{models}",
+        LOCKED: "有 {count} 个日志没权限读，没算进去，比如 {path}。少算了这部分活，1% 会显得更不耐用",
         "access": "需要能读 Claude Code 和 Codex 的日志、设置，并能写 {home}。在沙箱里的话，要允许它到沙箱外运行",
         "alert": "额度验表：{meter}，{setup}，同样 1% 比之前少换 {change}。想看证据，直接说“出一份额度报告”。",
     },
@@ -108,14 +122,15 @@ def outcome(finding: Finding, lang: str) -> str:
         return TEXT[lang][TOO_LITTLE].format(
             before=len(before.blocks), before_days=before.days, after=len(after.blocks), after_days=after.days
         )
-    return TEXT[lang][finding.outcome].format(
+    larger = finding.change > 0
+    return TEXT[lang]["outside_before" if larger and finding.outcome == OUTSIDE else finding.outcome].format(
         change=percent(finding.change),
-        direction=TEXT[lang]["smaller" if finding.change < 0 else "larger"],
-        unseen=percent(after.unseen),
+        direction=TEXT[lang]["larger" if larger else "smaller"],
+        unseen=percent((before if larger else after).unseen),
     )
 
 
-def summary(found, split: float, unpriced, advice: str = "") -> str:
+def summary(found, split: float, left_out=(), advice: str = "") -> str:
     lang = language()
     text = TEXT[lang]
     lines = []
@@ -131,10 +146,9 @@ def summary(found, split: float, unpriced, advice: str = "") -> str:
         lines.append(text["too_few"].format(need=MIN_BLOCKS, days=MIN_DAYS))
         lines += [f"  {meter_name(f.meter)} · {f.setup}: {outcome(f, lang)}" for f in too_few]
         lines.append("")
-    if not found:
+    if not found and MIXED not in dict(left_out):
         lines += [text["empty"], ""]
-    if unpriced:
-        lines.append(text["unpriced"].format(models=", ".join(unpriced)))
+    lines += [text[key].format(**values) for key, values in left_out]
     if advice:
         lines.append(advice)
     return "\n".join(lines).rstrip()
@@ -146,12 +160,14 @@ def alert(finding: Finding) -> str:
     )
 
 
-def report(found, histories, split: float) -> str:
+def report(found, histories, left_out, split: float) -> str:
     """Markdown for a public issue. It holds numbers and labels only, so it is always in English."""
     lines = ["# Quota audit", "", f"What 1% of the quota bought before and after {day(split)}.", ""]
     enough = [finding for finding in found if finding.outcome != TOO_LITTLE]
     if not enough:
         lines += ["There is not enough data yet to compare the two periods.", ""]
+    notes = [TEXT["en"][key].format(**{**values, "path": "(hidden)"}) for key, values in left_out]
+    lines += [*(f"- {note}" for note in notes), ""] if notes else []
     for finding in enough:
         lines += [f"## {meter_name(finding.meter)}, {finding.setup}", "", f"**{outcome(finding, 'en')}**", ""]
         lines += ["| | Blocks | 1% bought (median) | Middle half | Tokens per 1% | Cached | Rise with no local work |"]
@@ -169,7 +185,8 @@ def report(found, histories, split: float) -> str:
         f"- A change is reported when the median moved by {percent(MIN_CHANGE)} or more and the middle "
         "halves do not overlap.",
         "- The vendor's own weights are not public. So a change is only reported if it points the same way when each "
-        "kind of token counts half or twice its price, and cached tokens nothing or twice, in every combination.",
+        "kind of token counts half or twice its price, and cached tokens nothing or twice, in every combination, also "
+        "if 1-hour cache writes cost no more than 5-minute ones.",
         "- Rises with no local activity around them are left out. Usage elsewhere at the very same time as "
         "local work cannot be told apart and would make 1% look smaller.",
         f"- quota-audit {__version__}. No prompts, paths or account details are included.",

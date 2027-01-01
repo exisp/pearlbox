@@ -75,18 +75,35 @@ class Codex(unittest.TestCase):
         def count(second, *total):
             return codex_line(second, "token_count", info={"total_token_usage": tokens(*total)}, rate_limits=LIMITS)
 
-        samples, usages = codex.read(
-            [
-                codex_line(1, "session_meta", id="b", forked_from_id="a"),
-                codex_line(1, "session_meta", id="a"),
-                codex_line(1, "turn_context", model="gpt-5.5"),
-                codex_line(1, "token_usage_record", response_id="r1", usage=tokens(9000, 0, 500)),
-                count(1, 9000, 0, 500),
-                count(30, 9500, 0, 510),
-            ]
-        )
+        copied = [
+            codex_line(1, "session_meta", id="b", forked_from_id="a"),
+            codex_line(1, "session_meta", id="a"),
+            codex_line(1, "turn_context", model="gpt-5.5"),
+            count(1, 9000, 0, 500),
+        ]
+        samples, usages = codex.read([*copied, count(30, 9500, 0, 510)])
         self.assertEqual([(u.input, u.output) for u in usages], [(500, 10)])
         self.assertEqual({s.t for s in samples}, {usages[0].t})
+        record = codex_line(1, "token_usage_record", response_id="r1", usage=tokens(9000, 0, 500))
+        self.assertEqual([u.id for u in codex.read([*copied, record])[1]], ["r1"], "the same id as in the original")
+
+    def test_the_total_of_the_old_session_is_not_counted_in_the_new_one(self):
+        for old in ({"forked_from_id": "a"}, {"history_base": {"id": "a"}}):  # a fork, or back to an earlier prompt
+            interrupted = [
+                codex_line(1, "session_meta", id="b", **old),
+                codex_line(1, "turn_context", model="gpt-5.5"),
+                codex_line(20, "token_count", info={"total_token_usage": tokens(9000, 0, 500)}, rate_limits=LIMITS),
+            ]
+            samples, usages = codex.read(interrupted)
+            self.assertEqual((len(samples), usages), (2, []))
+            more = codex_line(30, "token_count", info={"total_token_usage": tokens(9100, 0, 510)})
+            self.assertEqual([(u.input, u.output) for u in codex.read([*interrupted, more])[1]], [(100, 10)])
+
+    def test_a_quick_answer_of_a_subagent_counts(self):
+        answer = codex_line(3, "token_usage_record", response_id="r1", model="gpt-5.5", usage=tokens(900, 0, 50))
+        for source, expected in (("user", 1), ("guardian_review", 0)):
+            start = codex_line(1, "session_meta", id="b", forked_from_id="a", thread_source=source)
+            self.assertEqual(len(codex.read([start, answer])[1]), expected, source)
 
     def test_automatic_approval_review_is_free(self):
         samples, usages = codex.read(
@@ -113,10 +130,24 @@ class Codex(unittest.TestCase):
             codex_line(2, "token_usage_record", response_id="x", usage="none"),
             codex_line(3, "token_count", info={"total_token_usage": {"input_tokens": 5}}),
             codex_line(3, "token_count", info="none", rate_limits=["none"]),
+            codex_line(3, "token_count", rate_limits={**LIMITS, "plan_type": ["plus"]}),
+            codex_line(3, "token_count", rate_limits={"primary": {**LIMITS["primary"], "used_percent": "11"}}),
+            codex_line(
+                3,
+                "token_count",
+                rate_limits={"primary": {"used_percent": 1, "window_minutes": 300, "resets_in_seconds": 10**400}},
+            ),
+            *(
+                codex_line(
+                    4, "token_usage_record", **{"response_id": "x", "model": "m", "usage": tokens(1, 0, 1), **part}
+                )
+                for part in ({"response_id": 7}, {"model": ["m"]}, {"model": "\ud800"}, {"usage": tokens(2**70, 0, 1)})
+            ),
             '["token_count"]',
             '{"cut": "token_count',
         ]
-        self.assertEqual([usage.id for usage in codex.read([*odd, good])[1]], ["r"])
+        samples, usages = codex.read([*odd, good])
+        self.assertEqual((samples, [usage.id for usage in usages]), ([], ["r"]))
 
 
 class Claude(unittest.TestCase):
@@ -128,6 +159,9 @@ class Claude(unittest.TestCase):
             {**row, "message": {"id": "x", "usage": "none"}},
             {**row, "message": {"id": "x", "usage": {"iterations": ["none"]}}},
             {**good, "timestamp": None},
+            {**good, "entrypoint": ["cli"]},
+            {**row, "message": {"id": "x", "model": "n", "usage": {"speed": {"tier": "fast"}}}},
+            {**row, "message": {"id": "x", "model": "n", "usage": {"output_tokens": 2**70}}},
             {**row, "attachment": "usage"},
             {**row, "attachment": {"sent": "usage"}},
             {**row, "attachment": {"came": ["usage"]}},
@@ -220,6 +254,17 @@ class Claude(unittest.TestCase):
         self.assertEqual((usage.output, usage.write_5m, usage.write_1h, usage.client), (80, 100, 200, "cli"))
         self.assertAlmostEqual(cost(usage), (10 * 4 + 100 * 5 + 200 * 8 + 5000 * 0.2 + 80 * 20) / 1e6)
 
+    def test_a_fork_that_repeats_a_response_with_zeros_changes_nothing(self):
+        full = Usage("claude", "m", 5.0, "claude-opus-5-6", "cli", "fast", 10, 20, 30, 40, 50)
+        empty = Usage("claude", "m", 9.0, "claude-opus-5-6", "cli", "standard", 0, 0, 30, 0, 0)
+        for order in ([full, empty], [empty, full]):
+            with tempfile.TemporaryDirectory() as folder:
+                ledger = Ledger(Path(folder) / "ledger.db")
+                for usage in order:
+                    ledger.add(("log", 1, 1), [], [usage])
+                self.assertEqual(ledger.usage("claude", 0), [full])
+                ledger.db.close()
+
     def test_models_without_a_price_are_not_guessed(self):
         with tempfile.TemporaryDirectory() as folder:
             log = Path(folder) / "session.jsonl"
@@ -233,6 +278,35 @@ class Claude(unittest.TestCase):
                 log.write_text(json.dumps(row))
                 (usage,) = claude.read_transcript(log)
                 self.assertEqual(cost(usage) is not None, known, model)
+
+
+class Locked(unittest.TestCase):
+    def test_a_log_of_another_user_does_not_hide_the_rest(self):
+        row = {"type": "assistant", "uuid": "u", "timestamp": "2027-01-01T14:00:00Z"}
+        row["message"] = {"id": "m", "model": "n", "usage": {"output_tokens": 1}}
+        record = codex_line(9, "token_usage_record", response_id="m", model="gpt-5.5", usage=tokens(10, 0, 5))
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ("projects/p/{}.jsonl", "sessions/rollout-{}.jsonl"):
+                for letter in "ab":
+                    log = Path(folder) / name.format(letter)
+                    log.parent.mkdir(parents=True, exist_ok=True)
+                    log.write_text(json.dumps(row) if "projects" in name else record)
+            ledger = Ledger(Path(folder) / "ledger.db")
+
+            def open_or_refuse(path, *args, **options):
+                if Path(path).stem.endswith("a"):
+                    raise PermissionError(13, "Permission denied", str(path))
+                return open(path, *args, **options)
+
+            places = {"CLAUDE_CONFIG_DIR": folder, "CODEX_HOME": folder, "QUOTA_AUDIT_HOME": folder}
+            with mock.patch.dict(os.environ, places):
+                for tool, agent in (("claude", claude), ("codex", codex)):
+                    with mock.patch.object(agent, "open", open_or_refuse, create=True):
+                        (locked,) = agent.scan(ledger, 0)
+                    self.assertTrue(locked.stem.endswith("a"))
+                    self.assertEqual(len(ledger.usage(tool, 0)), 1)
+                    self.assertEqual(agent.scan(ledger, 0), [], "readable again")
+            ledger.db.close()
 
 
 class Files(unittest.TestCase):
