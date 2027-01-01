@@ -1,17 +1,26 @@
 """Decide whether one percent buys less than it used to, and say so only when the data is clear."""
 
 from dataclasses import dataclass
+from datetime import date
 from statistics import median, quantiles
 
 from .blocks import MIXED, History, Meter
+from .pricing import KINDS
 
 DAY = 86400
 RECENT_DAYS = 7
 BASELINE_DAYS = 28
-MIN_BLOCKS = 6  # with six, noise alone passes for a cut about 2% of the time or less
+# With less than this, noise alone passes for a cut more than about 3% of the time. Blocks of one day tend to hold
+# the same kind of work, so many blocks of a single day prove little.
+MIN_BLOCKS = 8
+MIN_DAYS = 3
 MIN_CHANGE = 0.15
 MAX_UNSEEN_RISE = 0.10
-MAX_CACHE_SHIFT = 0.20
+# Nobody outside knows how the vendor weighs cached tokens against output. When the work itself changed,
+# a wrong weight looks like a changed quota. So most of a change has to remain with any kind of token at half or
+# twice its price, and with cached tokens for free.
+DOUBTS = [("cache_read", 0), *((kind, times) for kind in KINDS for times in (0.5, 2))]
+DOUBT_CHANGE = 0.05  # what has to remain
 
 SHRUNK, GREW, STEADY = "shrunk", "grew", "steady"
 TOO_LITTLE, OUTSIDE, WORKLOAD = "too_little", "outside", "workload"
@@ -22,13 +31,16 @@ class Period:
     blocks: list
     unseen: float  # share of the meter's rise that happened while nothing ran here
 
-    @property
-    def rates(self):
-        return [block.rate for block in self.blocks]
+    def rate(self, *doubt) -> float:
+        return median(block.rate(*doubt) for block in self.blocks)
 
     @property
-    def rate(self) -> float:
-        return median(self.rates)
+    def days(self) -> int:
+        return len({date.fromtimestamp(block.start) for block in self.blocks})
+
+    @property
+    def enough(self) -> bool:
+        return len(self.blocks) >= MIN_BLOCKS and self.days >= MIN_DAYS
 
     @property
     def tokens(self) -> float:
@@ -41,7 +53,7 @@ class Period:
     @property
     def middle(self):
         """The range that holds the middle half of the blocks."""
-        low, _, high = quantiles(self.rates, n=4, method="inclusive")
+        low, _, high = quantiles((block.rate() for block in self.blocks), n=4, method="inclusive")
         return low, high
 
 
@@ -55,7 +67,7 @@ class Finding:
 
     @property
     def change(self) -> float:
-        return self.after.rate / self.before.rate - 1
+        return change(self.before, self.after)
 
 
 def findings(histories: dict, split: float, baseline_days: float = BASELINE_DAYS):
@@ -79,16 +91,20 @@ def period(history: History, setup: str, start: float, end: float) -> Period:
     return Period(blocks, unseen / (seen + unseen) if seen + unseen else 0.0)
 
 
+def change(before: Period, after: Period, *doubt) -> float:
+    return after.rate(*doubt) / before.rate(*doubt) - 1
+
+
 def judge(before: Period, after: Period) -> str:
-    if min(len(before.blocks), len(after.blocks)) < MIN_BLOCKS:
+    if not (before.enough and after.enough):
         return TOO_LITTLE
-    change = after.rate / before.rate - 1
     (before_low, before_high), (after_low, after_high) = before.middle, after.middle
-    shrunk = change <= -MIN_CHANGE and after_high < before_low
-    grew = change >= MIN_CHANGE and after_low > before_high
+    shrunk = change(before, after) <= -MIN_CHANGE and after_high < before_low
+    grew = change(before, after) >= MIN_CHANGE and after_low > before_high
     if not (shrunk or grew):
         return STEADY
-    if abs(after.cache_share - before.cache_share) > MAX_CACHE_SHIFT:
+    doubtful = [change(before, after, *doubt) for doubt in DOUBTS]
+    if max(doubtful) > -DOUBT_CHANGE if shrunk else min(doubtful) < DOUBT_CHANGE:
         return WORKLOAD
     # Work done elsewhere makes the local rate look worse, so it can fake a cut but not a raise.
     if shrunk and after.unseen > before.unseen + MAX_UNSEEN_RISE:

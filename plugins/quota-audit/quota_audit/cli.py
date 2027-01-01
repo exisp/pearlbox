@@ -2,6 +2,8 @@
 
 import argparse
 import json
+import os
+import sqlite3
 import subprocess
 import sys
 import time
@@ -12,9 +14,9 @@ from . import __version__, claude, codex, render, statusline
 from .blocks import histories
 from .ledger import Ledger, home
 from .pricing import cost
-from .verdict import DAY, RECENT_DAYS, SHRUNK, findings
+from .verdict import BASELINE_DAYS, DAY, RECENT_DAYS, SHRUNK, findings
 
-KEEP_DAYS = 90
+LOOK_BACK_DAYS = 90
 REFRESH_HOURS = 6
 
 
@@ -42,7 +44,13 @@ def main(argv=None) -> int:
     commands.add_parser("hook").set_defaults(run=run_hook)
     commands.add_parser("refresh").set_defaults(run=run_refresh)
     options = parser.parse_args(argv)
-    return options.run(options)
+    try:
+        return options.run(options)
+    except (OSError, sqlite3.Error, statusline.CannotChange) as problem:
+        if options.command in ("hook", "refresh"):  # never in the way of a session
+            return 0
+        print(f"quota-audit: {problem}\n{render.say('access', home=home())}", file=sys.stderr)
+        return 2
 
 
 def parse_day(text: str) -> float:
@@ -55,11 +63,12 @@ def parse_day(text: str) -> float:
 def audit(split: float):
     """Read new logs, then compare the two sides of `split`."""
     ledger = Ledger()
-    since = time.time() - KEEP_DAYS * DAY
+    since = min(time.time() - LOOK_BACK_DAYS * DAY, split - BASELINE_DAYS * DAY)
     claude.scan(ledger, since)
     codex.scan(ledger, since)
     usage = {tool: ledger.usage(tool, since) for tool in render.TOOLS}
     history = histories(ledger.samples(since), usage)
+    ledger.db.close()
     unpriced = sorted({u.model for tool in usage for u in usage[tool] if u.t >= split and cost(u) is None})
     return findings(history, split), history, unpriced
 
@@ -101,9 +110,11 @@ def run_setup(options) -> int:
 def run_hook(_) -> int:
     """At session start: show a waiting alert at once, and do the slow reading in the background."""
     waiting = home() / "alert.json"
-    if waiting.exists():
-        print(json.dumps({"systemMessage": json.loads(waiting.read_text(encoding="utf-8"))["text"]}))
+    if waiting.exists() and attended():
+        text = load(waiting).get("text")
         waiting.unlink()
+        if text:
+            print(json.dumps({"systemMessage": text}))
     stamp = home() / "refreshed"
     if not stamp.exists() or time.time() - stamp.stat().st_mtime > REFRESH_HOURS * 3600:
         stamp.parent.mkdir(parents=True, exist_ok=True)
@@ -118,12 +129,32 @@ def run_hook(_) -> int:
     return 0
 
 
+def attended() -> bool:
+    """False in `claude -p` and `codex exec`, where nobody would see an alert."""
+    if os.environ.get("CLAUDE_CODE_SESSION_ATTENDED") == "0":
+        return False
+    try:
+        with open(json.load(sys.stdin)["transcript_path"], encoding="utf-8") as log:
+            return json.loads(log.readline())["payload"]["source"] != "exec"
+    except (OSError, ValueError, KeyError, TypeError):  # Claude Code, or nothing to go by
+        return True
+
+
+def load(path: Path) -> dict:
+    """A small JSON file of ours, or {} when it is missing or was cut short."""
+    try:
+        found = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
 def run_refresh(_) -> int:
     """Update the ledger and leave an alert for the next session, at most once a week per meter."""
     statusline.refresh()
     found, _, _ = audit(a_week_ago())
     told_path = home() / "told.json"
-    told = json.loads(told_path.read_text(encoding="utf-8")) if told_path.exists() else {}
+    told = load(told_path)
     fresh = [
         f
         for f in found

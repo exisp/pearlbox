@@ -16,15 +16,19 @@ def base_model(name: str) -> str:
     return re.sub(r"(-\d{8})?(\[\w+\])?$", "", name)
 
 
-def cost(usage: Usage) -> Optional[float]:
-    """List price of one response in dollars, or None when the model has no known price."""
+def costs(usage: Usage) -> Optional[dict]:
+    """List price in dollars of each kind of token in one response, or None when the model has no known price."""
     price = TABLE["models"].get(base_model(usage.model))
     if price is None:
         return None
-    dollars = sum(getattr(usage, kind) * price.get(kind, 0) for kind in KINDS) / 1e6
+    times = 1e-6
     long_prompt = price.get("long_prompt")
-    if long_prompt:
-        prompt = usage.input + usage.write_5m + usage.write_1h + usage.cache_read
-        if prompt > long_prompt["over"]:
-            dollars *= long_prompt["times"]
-    return dollars
+    if long_prompt and usage.input + usage.write_5m + usage.write_1h + usage.cache_read > long_prompt["over"]:
+        times *= long_prompt["times"]
+    return {kind: getattr(usage, kind) * price.get(kind, 0) * times for kind in KINDS}
+
+
+def cost(usage: Usage) -> Optional[float]:
+    """List price of one response in dollars, or None when the model has no known price."""
+    dollars = costs(usage)
+    return None if dollars is None else sum(dollars.values())

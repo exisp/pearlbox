@@ -11,4 +11,8 @@ The program is `../../scripts/quota-audit`, relative to the folder of this file.
 
 Tell the user the result in their own language, in one or two sentences per meter. Keep the program's level of certainty: "no clear change", "can't tell" and "not enough data" are answers, not hints of a cut. The dollar figure is a yardstick at list prices, not money they were charged.
 
+It reads the logs and settings of both tools and writes to `~/.quota-audit`. If a sandbox blocks that, ask the user to allow this command outside it.
+
+Since 14 December 2026, ChatGPT chats other than Instant count toward the Codex quota on Plus, Pro and Business. When a Codex result compares days before and after that, say that this may be the reason.
+
 If it says Claude Code is not being recorded yet, offer the `setup` skill. Do not post a report anywhere unless the user asks.

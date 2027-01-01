@@ -1,8 +1,8 @@
 """Status line command for Claude Code: note the quota percentages, then show the usual line.
 
-Claude Code hands its quota percentages to the status line and keeps them nowhere else. `setup`
+Claude Code hands its quota percentages to the status line and does not write them to its logs. `setup`
 copies this file next to the ledger, so it must run on its own without the rest of the package.
-Whatever goes wrong here, the user's own status line still has to appear.
+Whatever goes wrong here, the user's own status line still has to appear. Its command is the first argument.
 """
 
 import hashlib
@@ -31,6 +31,7 @@ def account():
 
 
 def record(status):
+    """Write the percentages down if they say something new, and return them."""
     windows = {}
     for name in ("five_hour", "seven_day"):
         window = (status.get("rate_limits") or {}).get(name) or {}
@@ -39,19 +40,32 @@ def record(status):
     if not windows:
         return windows
 
-    # The line redraws many times a second. Write when a number moved, or as a sign of life.
+    # The line redraws often, also while nothing runs, and then repeats old numbers. Write when a number moved,
+    # or now and then when the model answered and no number moved.
     session = hashlib.sha256(str(status.get("session_id")).encode()).hexdigest()[:16]
     last = HERE / "sessions" / session
-    text = json.dumps(windows)
-    if last.exists() and last.read_text() == text and time.time() - last.stat().st_mtime < HEARTBEAT_SECONDS:
-        return windows
+    answered = (status.get("cost") or {}).get("total_api_duration_ms")
+    try:
+        before, known = json.loads(last.read_text())
+        age = time.time() - last.stat().st_mtime
+        if before == windows and (known == answered or age < HEARTBEAT_SECONDS):
+            return windows
+    except (OSError, ValueError):  # a new session
+        pass
     last.parent.mkdir(exist_ok=True)
-    last.write_text(text)
+    last.write_text(json.dumps([windows, answered]))
 
     who, plan = account()
     with open(HERE / "claude-samples.jsonl", "a", encoding="utf-8") as out:
         out.write(json.dumps({"t": time.time(), "account": who, "plan": plan, **windows}) + "\n")
     return windows
+
+
+def saved_by_0_1_0():
+    try:
+        return json.loads((HERE / "statusline.json").read_text(encoding="utf-8"))["original"]["command"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
 
 
 def main():
@@ -62,12 +76,9 @@ def main():
     except Exception:  # never let bookkeeping break the status line
         pass
 
-    try:
-        original = json.loads((HERE / "statusline.json").read_text(encoding="utf-8"))["original"]
-    except (OSError, ValueError, KeyError):
-        original = None
-    if original and original.get("command"):
-        return subprocess.run(original["command"], shell=True, input=raw, check=False).returncode
+    own = sys.argv[1] if len(sys.argv) > 1 else saved_by_0_1_0()
+    if own:
+        return subprocess.run(own, shell=True, input=raw, check=False).returncode
     labels = {"five_hour": "5h", "seven_day": "7d"}
     print(" · ".join(f"{labels[name]} {pct:.0f}%" for name, (pct, _) in windows.items()))
     return 0

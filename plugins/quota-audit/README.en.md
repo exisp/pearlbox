@@ -19,7 +19,7 @@ This example comes from simulated data. It is not a record of a real cut.
 
 Needs Python 3.9 or later and nothing else. Works on macOS and Linux.
 
-This is 0.1.0. It has been tested with simulated data and a mock server, not yet over time on a real subscription. Windows is untested.
+This is 0.1.1. It has been tested with simulated data and a mock server, not yet over time on a real subscription. Windows is untested.
 
 **Claude Code**
 
@@ -29,7 +29,7 @@ This is 0.1.0. It has been tested with simulated data and a mock server, not yet
 /quota-audit:setup
 ```
 
-Claude Code hands its percentages to the status line and does not keep them. The last step therefore changes `statusLine` in your `settings.json`, and recording starts from there. Your own status line keeps showing. Ask Claude to undo the quota-audit setup to put it back.
+Claude Code's logs do not hold the percentages, so this plugin reads them from the status line. The last step therefore changes `statusLine` in your `settings.json`, and recording starts from there. Your own status line keeps showing. Ask Claude to undo the quota-audit setup to put it back. With an API key there are no quota percentages, so there is nothing to check.
 
 **Codex**
 
@@ -48,6 +48,8 @@ Just ask:
 - "Compare before and after December 1."
 - "Write a quota report I can attach to an issue."
 
+Since 0.176.0, Codex by default does not tell the model what a skill is for. If nothing happens, name it: "check with quota-audit".
+
 Without a date, it compares the last 7 days with the 28 days before. It also checks in the background and tells you at the start of a session if 1% started to buy less. In Codex, trust the plugin's hook under `/hooks` first to get this alert.
 
 The report is Markdown with numbers and the names of models, clients and plans. It has no prompts, file paths or account details.
@@ -56,13 +58,19 @@ The report is Markdown with numbers and the names of models, clients and plans. 
 
 1. **One scale.** Models and token types cost different amounts, so tokens are weighted by public list prices. The dollars are a yardstick, not what you were charged.
 2. **Blocks.** Vendors mostly show whole percentages, so a single percent is too coarse. Each block spans at least 5 points and starts and ends when the number ticks.
-3. **Like with like.** Only blocks with the same model, client, speed and plan are compared.
-4. **Clear changes only.** It takes 6 blocks on each side, a median that moved by 15% or more, and middle halves that do not overlap. In simulations with random noise and an unchanged quota, about 2% or fewer runs were wrongly called a cut.
+3. **Like with like.** Only blocks with the same model, client, speed and plan are compared. A block with more than a tenth of another model is not used.
+4. **Clear changes only.** It takes 8 blocks on at least 3 days on each side, a median that moved by 15% or more, and middle halves that do not overlap.
+5. **A second yardstick.** Nobody outside knows how much each kind of token weighs in the quota. So every kind is counted again at half and at twice its price, and cached tokens as free. If the change does not survive all of that, the answer is "can't tell".
+
+In a simulation of 320 users with an unchanged quota, checked every 6 hours for three months, half of them with weights that differ from the price list, there was no false alarm. The price is that it misses some real cuts. With similar work, it found a cut of the 5-hour quota by a third 58 times in 60, and a cut by a quarter about eight times in ten; if cached tokens turn out to be free, about half of either. The weekly quota moves slowly, so one week often gives too little data and the answer is "not enough data": compare around the same date again a few weeks later. If the quota shrinks while your work changes too, the answer is mostly "can't tell".
 
 ## When it can't tell
 
 - **Quota spent elsewhere.** Web chat and other computers draw on the same quota, unseen from here. Rises while nothing ran locally are left out, and if there are too many the answer is "can't tell". Use elsewhere at the same moment as local work cannot be separated, and makes 1% look smaller.
-- **Claude Code percentages come from the status line.** Without one, as in `claude -p`, only tokens are counted and the percentage catches up when you next open the terminal interface. The desktop app and editor extensions are untested.
+- **Work paid for outside the quota.** On some plans Fable, for example, bills to usage credits. Below a tenth of the work it goes unnoticed and makes 1% look larger.
+- **Since 14 December 2026 the Codex quota covers chats too.** On Plus, Pro and Business, ChatGPT chats other than Instant [share the allowance](https://learn.chatgpt.com/docs/whats-new/chat-and-work) with Codex. In a comparison across that day, "shrunk" may only mean that your chats now count.
+- **Some calls are not in the logs.** The safety check of auto mode, session titles and web search in Claude Code, and session titles in Codex, call a model without a trace in the local logs. When their share changes, the result shifts.
+- **Claude Code percentages come from the status line.** Without one, as in `claude -p`, only tokens are counted and the percentage catches up when you next open the terminal interface. A project that sets its own status line is not recorded either. The desktop app and editor extensions are untested.
 - **Switching accounts** back and forth within one quota window mixes their usage.
 - **Models without a public price** are skipped and listed. Prices live in [`prices.json`](quota_audit/prices.json).
 - **Compressed Codex logs** (`.jsonl.zst`) need the `zstd` command.
@@ -71,7 +79,7 @@ The report is Markdown with numbers and the names of models, clients and plans. 
 
 Everything stays in `~/.quota-audit`, and the program makes no network connections.
 
-Uninstall in this order: undo the setup, remove the plugin, then delete that folder. If the folder goes first, Claude Code's status line turns up empty.
+Uninstall in this order: undo the setup, remove the plugin, then delete that folder. In another order nothing breaks: your own status line keeps showing, but `settings.json` still holds the command of this plugin.
 
 ## Development
 

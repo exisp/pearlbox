@@ -1,12 +1,15 @@
 """A pretend vendor with a known quota: the audit has to find what we built in, and nothing else."""
 
+import os
 import random
+import tempfile
 import unittest
+from unittest import mock
 
-from quota_audit import verdict
+from quota_audit import cli, verdict
 from quota_audit.blocks import histories
-from quota_audit.ledger import Sample, Usage
-from quota_audit.pricing import cost
+from quota_audit.ledger import Ledger, Sample, Usage
+from quota_audit.pricing import cost, costs
 from quota_audit.render import report
 
 DAY = verdict.DAY
@@ -18,17 +21,22 @@ WINDOW = 5 * 3600
 class Vendor:
     """Charges a 5-hour window in dollars per percent and shows whole numbers, like the real ones."""
 
-    def __init__(self, seed=1):
+    def __init__(self, seed=1, weights=None):
         self.random = random.Random(seed)
         self.samples, self.usage = [], []
+        self.weights = weights or {}  # kind of token -> what the quota charges for it, as a multiple of its price
 
-    def work_day(self, day, rate, client="cli", outside=0.0, refill=False):
-        """`outside` points are used between two sittings, where this machine cannot see it."""
+    def work_day(self, day, rate, client="cli", outside=0.0, refill=False, writing=False, idle=False, plan="max"):
+        """`outside` points are used between two sittings, where this machine cannot see it.
+        `writing` is work with long answers and little context. `idle` repeats the last reading during the break."""
         t = opened = START + day * DAY
         used = 0.0
         for i in range(400):
             t += self.random.uniform(5, 60)
             if i == 200:
+                if idle:
+                    last = self.samples[-1]
+                    self.samples += [last._replace(t=t + minute * 60) for minute in range(5, 60, 5)]
                 t += 3600
                 used += outside
                 if refill:
@@ -38,11 +46,13 @@ class Vendor:
                 self.random.randint(0, 3000), self.random.randint(0, 9000), 0,
                 self.random.randint(20_000, 200_000), self.random.randint(50, 3000),
             )  # fmt: skip
-            used += cost(usage) / rate
+            if writing:
+                usage = usage._replace(cache_read=usage.cache_read // 3, output=usage.output * 3)
+            used += sum(self.weights.get(kind, 1) * dollars for kind, dollars in costs(usage).items()) / rate
             if used >= 100:
                 break
             self.usage.append(usage)
-            self.samples.append(Sample("claude", "plan", 300, "max", "", t + 1, float(int(used)), opened + WINDOW))
+            self.samples.append(Sample("claude", "plan", 300, plan, "", t + 1, float(int(used)), opened + WINDOW))
 
     def audit(self):
         self.usage.sort(key=lambda usage: usage.t)
@@ -62,8 +72,8 @@ class Verdict(unittest.TestCase):
             vendor.work_day(day, rate=0.30 if day < 28 else 0.20)
         finding = only(vendor.audit())
         self.assertEqual(finding.outcome, verdict.SHRUNK)
-        self.assertAlmostEqual(finding.before.rate, 0.30, delta=0.02)
-        self.assertAlmostEqual(finding.after.rate, 0.20, delta=0.02)
+        self.assertAlmostEqual(finding.before.rate(), 0.30, delta=0.02)
+        self.assertAlmostEqual(finding.after.rate(), 0.20, delta=0.02)
 
     def test_an_unchanged_quota_is_not_called_a_cut(self):
         for seed in range(10):
@@ -86,11 +96,65 @@ class Verdict(unittest.TestCase):
             vendor.work_day(day, rate=0.30 if day < 28 else 0.20, outside=0 if day < 28 else 15)
         self.assertEqual(only(vendor.audit()).outcome, verdict.OUTSIDE)
 
+    def test_a_rise_during_a_break_is_noticed_although_the_old_reading_was_repeated(self):
+        vendor = Vendor()
+        for day in range(35):
+            vendor.work_day(day, rate=0.30, outside=0 if day < 28 else 25, idle=True)
+        finding = only(vendor.audit())
+        self.assertEqual(finding.outcome, verdict.STEADY)
+        self.assertGreater(finding.after.unseen, 0.2)
+
+    def test_other_work_is_not_mistaken_for_another_quota(self):
+        # What someone measured on a subscription: the quota charges cached tokens and cache writes about half.
+        for weights in ({"cache_read": 0.5, "write_5m": 0.5}, {"cache_read": 0}):
+            for before, after in ((False, True), (True, False)):
+                vendor = Vendor(weights=weights)
+                for day in range(35):
+                    vendor.work_day(day, rate=0.15, writing=before if day < 28 else after)
+                finding = only(vendor.audit())
+                self.assertGreater(abs(finding.change), verdict.MIN_CHANGE)
+                self.assertEqual(finding.outcome, verdict.WORKLOAD)
+
+    def test_a_cut_is_found_when_the_quota_has_other_weights_than_the_price_list(self):
+        vendor = Vendor(weights={"cache_read": 0.5, "write_5m": 0.5})
+        for day in range(35):
+            vendor.work_day(day, rate=0.20 if day < 28 else 0.14)
+        self.assertEqual(only(vendor.audit()).outcome, verdict.SHRUNK)
+
+    def test_a_second_model_makes_a_block_useless_before_it_can_fake_a_change(self):
+        for share, outcome in ((0.05, verdict.STEADY), (0.2, verdict.TOO_LITTLE)):
+            vendor = Vendor()
+            for day in range(35):
+                vendor.work_day(day, rate=0.30)
+            extra = [  # paid for from another purse until the split
+                usage._replace(id=usage.id + "x", model="claude-sonnet-5-6", output=int(cost(usage) * share * 1e5))
+                for usage in vendor.usage
+                if usage.t < SPLIT
+            ]
+            vendor.usage += [usage._replace(input=0, write_5m=0, cache_read=0) for usage in extra]
+            found = {finding.setup: finding.outcome for finding in vendor.audit()}
+            self.assertEqual(found["claude-opus-5-6 via cli"], outcome)
+
+    def test_a_reading_without_a_plan_belongs_to_the_plan_around_it(self):
+        vendor = Vendor()
+        for day in range(35):
+            vendor.work_day(day, rate=0.30 if day < 28 else 0.20, plan="max" if day % 2 else "unknown")
+        finding = only(vendor.audit())
+        self.assertEqual((finding.meter.plan, finding.outcome), ("max", verdict.SHRUNK))
+
     def test_clients_are_never_compared_with_each_other(self):
         vendor = Vendor()
         for day in range(35):
             vendor.work_day(day, rate=0.30, client="cli") if day < 28 else vendor.work_day(day, 0.17, client="sdk-cli")
         self.assertEqual({finding.outcome for finding in vendor.audit()}, {verdict.TOO_LITTLE})
+
+    def test_one_busy_day_is_not_enough(self):
+        vendor = Vendor()
+        for day in range(29):
+            vendor.work_day(day, rate=0.30 if day < 28 else 0.20)
+        finding = only(vendor.audit())
+        self.assertGreater(len(finding.after.blocks), verdict.MIN_BLOCKS)
+        self.assertEqual(finding.outcome, verdict.TOO_LITTLE)
 
     def test_an_early_refill_starts_over(self):
         vendor = Vendor()
@@ -98,7 +162,7 @@ class Verdict(unittest.TestCase):
             vendor.work_day(day, rate=0.30, refill=day >= 28)
         finding = only(vendor.audit())
         self.assertEqual(finding.outcome, verdict.STEADY)
-        self.assertAlmostEqual(finding.after.rate, 0.30, delta=0.02)
+        self.assertAlmostEqual(finding.after.rate(), 0.30, delta=0.02)
 
     def test_the_report_states_the_result(self):
         vendor = Vendor()
@@ -107,6 +171,21 @@ class Verdict(unittest.TestCase):
         text = report(vendor.audit(), vendor.histories, SPLIT)
         self.assertRegex(text, r"SHRUNK: 1% buys 3\d% less")
         self.assertIn("claude-opus-5-6 via cli", text)
+
+
+class Command(unittest.TestCase):
+    def test_a_day_long_ago_still_has_its_baseline(self):
+        vendor = Vendor()
+        for day in range(35):
+            vendor.work_day(day, rate=0.30 if day < 28 else 0.20)
+        with tempfile.TemporaryDirectory() as folder:
+            places = {name: folder for name in ("QUOTA_AUDIT_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME")}
+            with mock.patch.dict(os.environ, places), mock.patch("time.time", return_value=SPLIT + 120 * DAY):
+                ledger = Ledger()
+                ledger.add(("f", 1, 1), vendor.samples, vendor.usage)
+                ledger.db.close()
+                found, _, _ = cli.audit(SPLIT)
+        self.assertEqual(only(found).outcome, verdict.SHRUNK)
 
 
 if __name__ == "__main__":

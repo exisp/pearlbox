@@ -22,12 +22,10 @@ def sessions_dirs():
 def scan(ledger: Ledger, newer_than: float) -> None:
     for folder in sessions_dirs():
         for path in sorted(folder.rglob("rollout-*.jsonl*")):
-            if path.stat().st_mtime < newer_than or not ledger.changed(path):
-                continue
-            lines = open_log(path)
+            file = ledger.unread(path, newer_than)
+            lines = open_log(path) if file else None
             if lines is not None:
-                samples, usages = read(lines)
-                ledger.add(path, samples, usages)
+                ledger.add(file, *read(lines))
 
 
 def open_log(path: Path):
@@ -44,6 +42,7 @@ def read(lines):
     samples, usages = [], []
     thread = client = model = "unknown"
     speed = "standard"
+    free = False
     forked_until = 0.0
     total, recorded = {}, False
 
@@ -60,12 +59,15 @@ def read(lines):
 
         if kind == "session_meta" and thread == "unknown":
             thread, client = body.get("id") or thread, body.get("originator") or client
+            # Automatic approval review runs as a session of its own. ChatGPT plans do not charge for it.
+            free = body.get("thread_source") == "guardian_review"
             if body.get("forked_from_id"):
                 forked_until = t + REPLAY_SECONDS
         elif kind == "turn_context":
             model = body.get("model") or model
         elif kind == "thread_settings_applied":
             speed = (body.get("thread_settings") or {}).get("service_tier") or "standard"
+            speed = "standard" if speed == "default" else speed  # logged after fast mode was turned off
         elif kind == "token_usage_record":
             recorded = True
             usages.append(to_usage(body["response_id"], t, body.get("model") or model, client, speed, body["usage"]))
@@ -79,7 +81,7 @@ def read(lines):
                 total, recorded = now, False
             if t > forked_until:
                 samples.extend(to_samples(t, body.get("rate_limits") or {}))
-    return samples, usages
+    return samples, [] if free else usages
 
 
 def to_usage(id_, t, model, client, speed, tokens) -> Usage:

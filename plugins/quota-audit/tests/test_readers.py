@@ -1,9 +1,12 @@
-"""Log lines here copy the shape of real ones from Claude Code 2.1.346 and Codex 0.180.0."""
+"""Log lines here copy the shape of real ones from Claude Code 2.1.358 and Codex 0.180.0."""
 
 import json
+import os
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from quota_audit import claude, codex
 from quota_audit.ledger import Ledger
@@ -84,8 +87,75 @@ class Codex(unittest.TestCase):
         self.assertEqual([(u.input, u.output) for u in usages], [(500, 10)])
         self.assertEqual({s.t for s in samples}, {usages[0].t})
 
+    def test_automatic_approval_review_is_free(self):
+        samples, usages = codex.read(
+            [
+                codex_line(1, "session_meta", id="g", originator="codex_exec", thread_source="guardian_review"),
+                codex_line(2, "token_usage_record", response_id="r1", model="gpt-6.2-sol", usage=tokens(1000, 400, 50)),
+                codex_line(3, "token_count", info={"total_token_usage": tokens(1000, 400, 50)}, rate_limits=LIMITS),
+            ]
+        )
+        self.assertEqual((len(samples), usages), (2, []))
+
+    def test_speed_is_standard_again_after_fast_mode(self):
+        lines = [codex_line(1, "session_meta", id="a", originator="cli")]
+        for second, tier in ((2, "priority"), (4, "default")):
+            lines.append(codex_line(second, "thread_settings_applied", thread_settings={"service_tier": tier}))
+            lines.append(codex_line(second + 1, "token_usage_record", response_id=tier, usage=tokens(10, 0, 5)))
+        self.assertEqual([usage.speed for usage in codex.read(lines)[1]], ["priority", "standard"])
+
 
 class Claude(unittest.TestCase):
+    def test_compaction_and_advisor_are_counted(self):
+        used = {"input_tokens": 165, "cache_read_input_tokens": 32282, "output_tokens": 570, "iterations": []}
+
+        def call(id_, parent, **attachment):
+            return {
+                "type": "attachment",
+                "uuid": id_,
+                "parentUuid": parent,
+                "timestamp": "2027-01-01T14:00:17.787Z",
+                "entrypoint": "cli",
+                "attachment": {"type": "model_call", "source": "compact", **attachment},
+            }
+
+        record = [
+            call("a", None, sent={"model": "claude-opus-5-6"}),
+            call("b", None, sent={"model": "claude-sonnet-5-6"}),
+            {**call("c", "a"), "type": "user", "attachment": None},
+            call("d", "c", came={"usage": used}),
+            call("e", "b", came={"usage": {**used, "output_tokens": 1}}),
+        ]
+        advised = {
+            "input_tokens": 412,
+            "output_tokens": 531,
+            "iterations": [
+                {"type": "message", "input_tokens": 412, "output_tokens": 89},
+                {"type": "advisor_message", "model": "claude-opus-5-6", "input_tokens": 82300, "output_tokens": 1612},
+            ],
+        }
+        message = {"id": "m", "model": "claude-sonnet-5-6", "usage": advised}
+        transcript = [{"type": "assistant", "timestamp": "2027-01-01T14:00:00Z", "message": message}]
+        with tempfile.TemporaryDirectory() as folder:
+            session = Path(folder) / "projects" / "p" / "s"
+            session.mkdir(parents=True)
+            (session / "calls.jsonl.record").write_text("\n".join(map(json.dumps, record)))
+            (session / "s.jsonl").write_text("\n".join(map(json.dumps, transcript)))
+            ledger = Ledger(Path(folder) / "ledger.db")
+            with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": folder, "QUOTA_AUDIT_HOME": folder}):
+                claude.scan(ledger, 0)
+            found = {(u.model, u.input, u.cache_read, u.output, u.client) for u in ledger.usage("claude", 0)}
+            ledger.db.close()
+        self.assertEqual(
+            found,
+            {
+                ("claude-sonnet-5-6", 412, 0, 531, "unknown"),
+                ("claude-opus-5-6", 82300, 0, 1612, "unknown"),
+                ("claude-opus-5-6", 165, 32282, 570, "cli"),
+                ("claude-sonnet-5-6", 165, 32282, 1, "cli"),
+            },
+        )
+
     def test_a_response_logged_several_times_counts_once(self):
         def line(output, id_="m1", model="claude-opus-5-6"):
             usage = {
@@ -109,7 +179,7 @@ class Claude(unittest.TestCase):
             log.write_text("\n".join([line(1), line(80), "{cut", line(5, "m2", "<synthetic>")]))
             ledger = Ledger(Path(folder) / "ledger.db")
             for _ in range(2):
-                ledger.add(log, [], claude.read_usage(log))
+                ledger.add(("log", 1, 1), [], claude.read_transcript(log))
             (usage,) = ledger.usage("claude", 0)
             ledger.db.close()
         self.assertEqual((usage.output, usage.write_5m, usage.write_1h, usage.client), (80, 100, 200, "cli"))
@@ -126,8 +196,44 @@ class Claude(unittest.TestCase):
             ):
                 row["message"]["model"] = model
                 log.write_text(json.dumps(row))
-                (usage,) = claude.read_usage(log)
+                (usage,) = claude.read_transcript(log)
                 self.assertEqual(cost(usage) is not None, known, model)
+
+
+class Files(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "ledger.db"
+        self.log = Path(folder.name) / "secret-project.jsonl"
+        self.log.write_text("one\n")
+
+    def test_a_line_that_arrives_during_the_reading_is_not_missed(self):
+        ledger = Ledger(self.path)
+        file = ledger.unread(self.log)
+        with open(self.log, "a") as log:
+            log.write("two\n")
+        ledger.add(file, [], [])
+        self.assertIsNotNone(ledger.unread(self.log))
+        ledger.add(ledger.unread(self.log), [], [])
+        self.assertIsNone(ledger.unread(self.log))
+        self.assertIsNone(ledger.unread(self.log.with_name("gone.jsonl")))
+        ledger.db.close()
+        self.assertNotIn(b"secret-project", self.path.read_bytes())
+
+    def test_a_ledger_of_0_1_0_loses_its_paths_and_keeps_its_readings(self):
+        Ledger(self.path).db.close()
+        with sqlite3.connect(self.path) as old:
+            old.execute("PRAGMA user_version = 0")
+            old.execute("INSERT INTO files VALUES (?, 1, 1)", (str(self.log),))
+            for tool in ("claude", "codex"):
+                old.execute("INSERT INTO usage VALUES (?, 'a', 5, 'm', 'c', 'standard', 1, 0, 0, 0, 1)", (tool,))
+        old.close()
+        for _ in range(2):
+            ledger = Ledger(self.path)
+            self.assertEqual((len(ledger.usage("claude", 0)), ledger.usage("codex", 0)), (1, []))
+            ledger.db.close()
+        self.assertNotIn(b"secret-project", self.path.read_bytes())
 
 
 if __name__ == "__main__":

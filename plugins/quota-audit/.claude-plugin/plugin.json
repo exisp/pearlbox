@@ -1,6 +1,6 @@
 {
   "name": "quota-audit",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Checks whether 1% of your Claude Code or Codex quota still buys as much work as before, and writes the evidence.",
   "author": { "name": "exisp", "url": "https://github.com/exisp" },
   "homepage": "https://github.com/exisp/pearlbox/tree/main/plugins/quota-audit",
