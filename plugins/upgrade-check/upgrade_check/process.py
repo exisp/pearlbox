@@ -3,16 +3,23 @@
 import os
 import signal
 import subprocess
+from threading import Lock
 
 groups = set()
+starting = Lock()
+closed = False
 
 
 def run(command, timeout=None, stderr=subprocess.PIPE, **options) -> subprocess.CompletedProcess:
     """Run a program to its end, then stop whatever it left behind."""
-    with subprocess.Popen(
-        command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=stderr, start_new_session=True, **options
-    ) as program:
+    with starting:
+        if closed:
+            raise RuntimeError("the check was stopped")
+        program = subprocess.Popen(
+            command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=stderr, start_new_session=True, **options
+        )
         groups.add(program.pid)
+    with program:
         try:
             output, errors = program.communicate(timeout=timeout)
         finally:
@@ -29,5 +36,9 @@ def stop(group: int) -> None:
 
 
 def stop_all() -> None:
-    for group in list(groups):
-        stop(group)
+    """Stop what runs, and let nothing start after it: the other version may be between its download and its run."""
+    global closed
+    with starting:
+        closed = True
+        for group in list(groups):
+            stop(group)

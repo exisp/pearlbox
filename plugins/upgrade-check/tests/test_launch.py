@@ -8,7 +8,7 @@ from unittest import mock
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from upgrade_check import probe
+from upgrade_check import probe, process
 from upgrade_check.server import stand_in
 
 
@@ -41,6 +41,14 @@ class Launch(unittest.TestCase):
             self.run_python(code)
         time.sleep(2)
         self.assertFalse((self.root / "alive").exists())
+
+    def test_nothing_starts_after_the_check_was_stopped(self):
+        with mock.patch.object(process, "closed", False):
+            process.stop_all()
+            with self.assertRaises(RuntimeError):
+                self.run_python("open('alive', 'w')")
+        self.assertFalse((self.root / "alive").exists())
+        self.run_python("open('alive', 'w')")
 
 
 class StandIn(unittest.TestCase):

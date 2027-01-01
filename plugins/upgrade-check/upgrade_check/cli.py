@@ -6,7 +6,7 @@ import signal
 import sys
 import tempfile
 import traceback
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 
 from . import __version__, claude, codex, render
@@ -69,7 +69,10 @@ def run(options) -> int:
 
         with ThreadPoolExecutor() as pool:
             try:
-                facts = list(pool.map(check, versions))
+                jobs = [pool.submit(check, version) for version in versions]
+                while wait(jobs, timeout=0.5).not_done:  # in steps, because Python misses signals in one long wait
+                    pass
+                facts = [job.result() for job in jobs]
             except BaseException:  # also Ctrl-C: do not wait for the other version
                 stop_all()
                 raise
