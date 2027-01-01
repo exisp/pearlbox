@@ -1,6 +1,7 @@
 """Find the installed version, and put any version from npm into a throwaway folder."""
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -38,7 +39,8 @@ class Npm:
     def run(self, *arguments) -> str:
         if not shutil.which("npm"):
             raise InstallFailed("npm was not found; it is needed to download the versions")
-        return output(run(["npm", *arguments, "--cache", str(self.cache)]))
+        env = {**os.environ, "NODE_COMPILE_CACHE": str(self.cache)}  # npm would put this one into the temporary folder
+        return output(run(["npm", *arguments, "--cache", str(self.cache)], env=env))
 
     def resolve(self, package: str, version: str) -> str:
         """Turn a tag such as `latest` into a version number, and make sure the version exists."""

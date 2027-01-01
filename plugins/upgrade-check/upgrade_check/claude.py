@@ -100,6 +100,8 @@ def probe(program: Path, root: Path, model=None) -> Facts:
             ANTHROPIC_API_KEY="none",
             DISABLE_AUTOUPDATER="1",
             CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
+            MCP_CONNECTION_NONBLOCKING="false",  # wait for the MCP server, even if Python starts slowly,
+            MCP_CONNECT_TIMEOUT_MS="30000",  # and for more than 5 seconds
             ENABLE_TOOL_SEARCH="true",  # before 2.1.304 it was off at any address but the vendor's
         )
     return read(bodies)

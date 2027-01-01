@@ -1,5 +1,7 @@
 """The whole command, with a stand-in for npm that installs a stand-in for Codex."""
 
+import argparse
+import io
 import os
 import signal
 import subprocess
@@ -7,20 +9,27 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from upgrade_check import cli
+from upgrade_check import cli, codex
 from upgrade_check.install import InstallFailed, Npm
+from upgrade_check.probe import Facts, TimedOut
 
 PROGRAM = Path(__file__).parent.parent / "scripts" / "upgrade-check"
 # Like npm 12: answers with a list and does not run the package's own script, which puts the program in its place.
 NPM = """#!{python}
-import json, os, sys
+import json, os, sys, time
 from pathlib import Path
 version = next(word for word in sys.argv if "codex@" in word).rpartition("@")[2]
+Path(os.environ.get("NODE_COMPILE_CACHE") or os.environ["TMPDIR"], "compiled").mkdir(parents=True, exist_ok=True)
 if sys.argv[1] == "view":
     print(json.dumps({{"many": ["1.0.0", "1.0.1"], "none": []}}.get(version, [version])))
+elif version == "0.0.3":
+    sys.exit("no such platform")
+elif version == "0.0.4":
+    time.sleep(30)
 else:
     modules = Path(sys.argv[sys.argv.index("--prefix") + 1]) / "node_modules"
     package = modules / "@openai" / "codex"
@@ -66,6 +75,39 @@ class Command(unittest.TestCase):
         self.assertIn(b"Codex 0.0.1 did not run", errors)
         self.assertEqual(list(self.work.iterdir()), [])
 
+    def test_a_failed_download_ends_the_check_at_once(self):
+        for versions in (("0.0.3", "0.0.4"), ("0.0.4", "0.0.3")):
+            with self.start(*versions) as check:
+                _, errors = self.end_of(check, 15)
+            self.assertEqual(check.returncode, 2)
+            self.assertIn(b"no such platform", errors)
+            self.assertEqual(list(self.work.iterdir()), [])
+
+    def test_a_version_that_hangs_gets_a_second_try(self):
+        runs = []
+
+        def probe(program, root, model):
+            root.mkdir(parents=True)  # the second try must not find what the first one left
+            runs.append(program)
+            if runs.count(program) == 1 or "2.0.1" in str(program):
+                raise TimedOut("no answer")
+            return Facts(model="sol", start=1, tools=set())
+
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(codex, "probe", probe):
+            for new, code in (("2.0.0", 0), ("2.0.1", 2)):
+                runs.clear()
+                options = argparse.Namespace(tool="codex", old="1.0.0", new=new, model=None)
+                with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                    self.assertEqual(cli.run(options), code)
+                self.assertEqual(len(runs), 4)
+
+    def test_company_settings_are_noticed_even_if_they_cannot_be_listed(self):
+        self.assertFalse(cli.in_use(str(self.root / "missing")))
+        self.assertFalse(cli.in_use(str(self.work)))
+        self.assertTrue(cli.in_use(str(self.root)))
+        with mock.patch("os.listdir", side_effect=PermissionError):
+            self.assertTrue(cli.in_use(str(self.work)))
+
     def test_nothing_stays_behind_when_it_is_stopped(self):
         for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             started = self.root / "started"
@@ -75,9 +117,11 @@ class Command(unittest.TestCase):
                 deadline = time.time() + 30
                 while not (started.exists() and started.read_text().strip()) and time.time() < deadline:
                     time.sleep(0.05)
-                check.send_signal(number)
+                while check.poll() is None and time.time() < deadline:  # someone impatient presses Ctrl-C many times
+                    check.send_signal(number)
+                    time.sleep(0.002)
                 self.end_of(check, 10)
-                self.assertNotIn(check.returncode, (0, 1, 2))
+                self.assertEqual(check.returncode, 128 + number)
                 self.assertEqual(list(self.work.iterdir()), [])
                 with self.assertRaises(ProcessLookupError):
                     os.kill(int(started.read_text()), 0)

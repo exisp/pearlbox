@@ -10,13 +10,17 @@ from pathlib import Path
 from .process import run
 
 PROMPT = "upgrade-check probe"
-TIMEOUT = 120
+TIMEOUT = 60  # a run takes a few seconds
 LINES = {"6K": 1500, "24K": 5000, "230K": 40000}  # characters printed: lines to print
 MCP_SERVER = {"command": sys.executable, "args": [str(Path(__file__).with_name("mcp_server.py"))]}
 MCP_TOOL = "mcp__probe__print_lines"
 
 
 class ProbeFailed(Exception):
+    pass
+
+
+class TimedOut(ProbeFailed):
     pass
 
 
@@ -49,7 +53,7 @@ def launch(command, cwd: Path, home: Path, proxy: str, **extra) -> None:
     try:
         done = run([str(part) for part in command], TIMEOUT, subprocess.STDOUT, cwd=cwd, env=env)
     except subprocess.TimeoutExpired:
-        raise ProbeFailed(f"no answer within {TIMEOUT} seconds") from None
+        raise TimedOut(f"no answer within {TIMEOUT} seconds") from None
     except OSError as problem:
         raise ProbeFailed(str(problem)) from None
     if done.returncode:

@@ -2,11 +2,13 @@
 
 import copy
 import json
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from upgrade_check import claude, codex
-from upgrade_check.probe import mark
+from upgrade_check.probe import ProbeFailed, mark
 
 LINES = "\n".join(map(str, range(1, 1501)))
 
@@ -32,6 +34,22 @@ def claude_turns(events_of):
             return turns
         result = {"type": "tool_result", "tool_use_id": block["id"], "content": events_of(block["id"])}
         body["messages"] += [{"role": "assistant", "content": [block]}, {"role": "user", "content": [result]}]
+
+
+class Waiting(unittest.TestCase):
+    """Without these settings a Python that starts slowly looks like lost output of the MCP tool."""
+
+    def test_both_agents_are_told_to_wait_for_the_mcp_server(self):
+        for agent in (claude, codex):
+            with tempfile.TemporaryDirectory() as folder, mock.patch.object(agent, "launch") as launch:
+                with self.assertRaises(ProbeFailed):
+                    agent.probe(Path("agent"), Path(folder))
+                if agent is claude:
+                    self.assertEqual(launch.call_args[1]["MCP_CONNECTION_NONBLOCKING"], "false")
+                    self.assertEqual(launch.call_args[1]["MCP_CONNECT_TIMEOUT_MS"], "30000")
+                else:
+                    config = (Path(folder) / "home" / ".codex" / "config.toml").read_text()
+                    self.assertIn("required = true", config.partition("[mcp_servers.probe]")[2])
 
 
 class Claude(unittest.TestCase):

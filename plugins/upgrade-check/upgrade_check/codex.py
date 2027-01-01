@@ -24,7 +24,8 @@ PACKAGE = "@openai/codex"
 COMMAND = "codex"
 MANAGED = ("/etc/codex",)  # see claude.py
 MARKERS = ("user-memory", "project-memory", "nested-memory", "user-skill", "project-skill", "developer-instructions")
-# Under any other name Codex leaves out the web tool, which is thousands of characters long.
+# Under any other name Codex leaves out the web tool, which is thousands of characters long. It waits for an MCP server
+# only if that is required.
 CONFIG = """\
 model_provider = "probe"
 developer_instructions = "{developer}"
@@ -38,6 +39,7 @@ env_key = "PROBE_KEY"
 [mcp_servers.probe]
 command = {command}
 args = {args}
+required = true
 """
 
 

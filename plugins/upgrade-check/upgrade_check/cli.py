@@ -12,9 +12,10 @@ from pathlib import Path
 from . import __version__, claude, codex, render
 from .compare import compare
 from .install import InstallFailed, Npm, installed
-from .probe import ProbeFailed
+from .probe import ProbeFailed, TimedOut
 from .process import stop_all
 
+SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 TOOLS = {"claude": ("Claude Code", claude), "codex": ("Codex", codex)}
 
 
@@ -30,9 +31,9 @@ def main(argv=None) -> int:
     parser.add_argument("--to", dest="new", metavar="VERSION", default="latest", help="default: the newest version")
     parser.add_argument("--model", help="run both versions with this model instead of their defaults")
     options = parser.parse_args(argv)
-    for number in (signal.SIGTERM, signal.SIGHUP):  # clean up, as after Ctrl-C
-        if signal.getsignal(number) == signal.SIG_DFL:
-            signal.signal(number, lambda number, _: sys.exit(128 + number))
+    for number in SIGNALS:
+        if signal.getsignal(number) != signal.SIG_IGN:
+            signal.signal(number, leave)
     try:
         return run(options)
     except (InstallFailed, OSError) as problem:
@@ -40,6 +41,13 @@ def main(argv=None) -> int:
     except Exception:  # Python would exit with 1, which has a meaning here
         traceback.print_exc()
     return 2
+
+
+def leave(number, _) -> None:
+    """Clean up and end. A second Ctrl-C must not cut the clean-up short."""
+    for each in SIGNALS:
+        signal.signal(each, signal.SIG_IGN)
+    sys.exit(128 + number)
 
 
 def run(options) -> int:
@@ -55,7 +63,7 @@ def run(options) -> int:
             print(render.say("newest", tool=name, version=versions[0]))
             return 0
         for folder in agent.MANAGED:
-            if os.path.isdir(folder) and os.listdir(folder):
+            if in_use(folder):
                 print(render.say("managed", folder=folder), file=sys.stderr)
         print(render.say("installing", tool=name, old=versions[0], new=versions[1]), file=sys.stderr)
 
@@ -63,17 +71,21 @@ def run(options) -> int:
             folder = Path(top) / version
             program = npm.install(agent.PACKAGE, version, agent.COMMAND, folder / "npm")
             try:
-                return agent.probe(program, folder, options.model)
+                try:
+                    return agent.probe(program, folder / "1", options.model)
+                except TimedOut:  # Codex 0.136.0 waits forever in about 1 of 16 runs, after an answer of the MCP server
+                    return agent.probe(program, folder / "2", options.model)
             except ProbeFailed as problem:
                 return problem
 
         with ThreadPoolExecutor() as pool:
             try:
                 jobs = [pool.submit(check, version) for version in versions]
-                while wait(jobs, timeout=0.5).not_done:  # in steps, because Python misses signals in one long wait
-                    pass
+                while (state := wait(jobs, timeout=0.5)).not_done:  # Python misses signals in one long wait
+                    for job in state.done:
+                        job.result()  # raises if the download failed
                 facts = [job.result() for job in jobs]
-            except BaseException:  # also Ctrl-C: do not wait for the other version
+            except BaseException:  # also a signal: do not wait for the other version
                 stop_all()
                 raise
     failures = [(version, fact) for version, fact in zip(versions, facts) if isinstance(fact, ProbeFailed)]
@@ -84,6 +96,15 @@ def run(options) -> int:
     found = compare(*facts)
     print(render.result(name, versions, *facts, found))
     return 1 if found.warning else 0
+
+
+def in_use(folder: str) -> bool:
+    try:
+        return bool(os.listdir(folder))
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:  # a file in it may still be readable for someone who knows its name
+        return True
 
 
 def work_folder() -> Path:

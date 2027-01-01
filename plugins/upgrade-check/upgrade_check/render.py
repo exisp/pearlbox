@@ -70,7 +70,7 @@ TEXT = {
         "project-memory": "项目的 {memory}",
         "imported-file": "CLAUDE.md 里用 @ 引入的文件",
         "nested-memory": "子文件夹里的 {memory}",
-        "nested-memory-shell": "用命令读子文件夹时，那里的 CLAUDE.md",
+        "nested-memory-shell": "子文件夹里的 CLAUDE.md（用命令读那里的文件时）",
         "project-rule": "项目里限定路径的规则",
         "user-rule": "个人的限定路径的规则",
         "skill": "项目技能的描述",
