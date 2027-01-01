@@ -16,6 +16,8 @@ from .claude import config_dir
 from .ledger import home
 
 SOURCE = Path(__file__).with_name("recorder.py")
+COPY = "statusline-recorder.py"
+OLD_COPY = "recorder.py"  # of 0.1.0, which the plugin of the other tool may still be and then puts back
 NAME = "quota-audit"
 SESSION_DAYS = 30
 # $1 is the Python that ran the setup, $2 the recorder, $3 the user's own command.
@@ -32,17 +34,19 @@ def install() -> bool:
     """Returns False when the recorder was already in place and works."""
     folder = home()
     folder.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(SOURCE, folder / "recorder.py")
+    shutil.copyfile(SOURCE, folder / COPY)
     settings = read_settings()
     line = settings.get("statusLine") or {}
     own = own_command(line)
     if own is None:
         own = line.get("command") or ""
-    command = shlex.join(["sh", "-c", SCRIPT, NAME, python(), str(folder / "recorder.py"), own])
+    command = shlex.join(["sh", "-c", SCRIPT, NAME, python(), str(folder / COPY), own])
     if line.get("command") == command:
         return False
     settings["statusLine"] = {"type": "command", **line, "command": command}
     write_settings(settings)
+    if backup_path().exists():
+        backup_path().chmod(0o600)  # 0.1.0 let everyone read it
     return True
 
 
@@ -60,30 +64,42 @@ def uninstall() -> bool:
     return True
 
 
-def installed() -> bool:
-    """Is the recorder in the status line, with everything it needs?"""
+def advice():
+    """The message for a user whose status line is not as it should be, or None."""
     try:
         line = read_settings().get("statusLine") or {}
     except CannotChange:
-        return False
-    return own_command(line) is not None and (home() / "recorder.py").exists()
+        return "setup"
+    if set_up_by_0_1_0(line):
+        return "setup_again"
+    return None if own_command(line) is not None and (home() / COPY).exists() else "setup"
 
 
 def own_command(line: dict):
     """The user's own command inside ours ("" when they had none), or None when this is not our line."""
-    try:
-        words = shlex.split(line.get("command") or "")
-    except ValueError:
-        return None
+    words = split(line)
     if len(words) == 7 and words[:2] == ["sh", "-c"] and words[3] == NAME:
         return words[6]
-    if len(words) == 2 and Path(words[1]) == home() / "recorder.py":  # set up by 0.1.0
+    if not set_up_by_0_1_0(line):
+        return None
+    for path, key in ((home() / "statusline.json", "original"), (backup_path(), "statusLine")):
         try:
-            saved = json.loads((home() / "statusline.json").read_text(encoding="utf-8"))["original"]
+            return (json.loads(path.read_text(encoding="utf-8"))[key] or {}).get("command") or ""
         except (OSError, ValueError, KeyError):
-            saved = None
-        return (saved or {}).get("command") or ""
-    return None
+            continue
+    return ""
+
+
+def set_up_by_0_1_0(line: dict) -> bool:
+    words = split(line)
+    return len(words) == 2 and Path(words[1]) == home() / OLD_COPY
+
+
+def split(line: dict) -> list:
+    try:
+        return shlex.split(line.get("command") or "")
+    except ValueError:
+        return []
 
 
 def python() -> str:
@@ -93,7 +109,7 @@ def python() -> str:
 
 def refresh() -> None:
     """After a plugin update, bring the copied recorder up to date. Forget sessions that ended long ago."""
-    copy = home() / "recorder.py"
+    copy = home() / COPY
     if copy.exists() and copy.read_bytes() != SOURCE.read_bytes():
         shutil.copyfile(SOURCE, copy)
     for session in (home() / "sessions").glob("*"):
@@ -103,6 +119,11 @@ def refresh() -> None:
 
 def settings_path() -> Path:
     return config_dir() / "settings.json"
+
+
+def backup_path() -> Path:
+    """What 0.1.0 left behind."""
+    return config_dir() / "settings.json.before-quota-audit"
 
 
 def read_settings() -> dict:

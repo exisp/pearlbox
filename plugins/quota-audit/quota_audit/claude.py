@@ -27,39 +27,48 @@ def scan(ledger: Ledger, newer_than: float) -> None:
         ledger.add(file, read_samples(recorded), [])
 
 
-def rows(path: Path, marker: str):
+def each_line(path: Path, marker: str, read):
+    """What `read` finds in each line of a log that holds `marker`. A line with an unknown shape is skipped."""
     with open(path, encoding="utf-8", errors="replace") as lines:
         for line in lines:
             if marker not in line:
                 continue
             try:
-                row = json.loads(line)
-                yield row, datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")).timestamp()
+                found = list(read(json.loads(line)))
             except (ValueError, KeyError, TypeError, AttributeError):  # also a line cut short by a crash
                 continue
+            yield from found
 
 
 def read_transcript(path: Path):
-    for row, t in rows(path, '"usage"'):
+    def read(row):
         message = row.get("message")
-        if row.get("type") != "assistant" or not isinstance(message, dict) or message.get("model") == "<synthetic>":
-            continue
-        if isinstance(message.get("usage"), dict):
-            yield from usages(message.get("id") or row.get("uuid"), t, message.get("model"), row, message["usage"])
+        if (
+            row.get("type") == "assistant"
+            and message.get("model") != "<synthetic>"
+            and message.get("usage") is not None
+        ):
+            yield from usages(message.get("id") or row["uuid"], message.get("model"), row, message["usage"])
+
+    return each_line(path, '"usage"', read)
 
 
 def read_calls(path: Path):
     """Here the request, which names the model, and the result are on different lines, linked by parentUuid."""
     models = {}
-    for row, t in rows(path, '"uuid"'):
+
+    def read(row):
         call = row.get("attachment") or {}
         models[row["uuid"]] = (call.get("sent") or {}).get("model") or models.get(row.get("parentUuid"))
         tokens = (call.get("came") or {}).get("usage")
         if tokens:
-            yield from usages(row["uuid"], t, models[row["uuid"]], row, tokens)
+            yield from usages(row["uuid"], models[row["uuid"]], row, tokens)
+
+    return each_line(path, '"uuid"', read)
 
 
-def usages(id_, t, model, row, tokens):
+def usages(id_, model, row, tokens):
+    t = datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")).timestamp()
     client = row.get("entrypoint") or "unknown"
     yield usage(id_, t, model, client, tokens)
     # The advisor is a second model that answers inside a response. The totals leave it out, the quota does not.
@@ -87,13 +96,10 @@ def usage(id_, t, model, client, tokens) -> Usage:
 
 
 def read_samples(path: Path):
-    with open(path, encoding="utf-8", errors="replace") as lines:
-        for line in lines:
-            try:
-                row = json.loads(line)
-                for name, minutes in WINDOWS.items():
-                    if name in row:
-                        pct, resets_at = row[name]
-                        yield Sample("claude", "plan", minutes, row["plan"], row["account"], row["t"], pct, resets_at)
-            except (ValueError, KeyError, TypeError):  # a line cut short by a crash
-                continue
+    def read(row):
+        for name, minutes in WINDOWS.items():
+            if name in row:
+                pct, resets_at = row[name]
+                yield Sample("claude", "plan", minutes, row["plan"], row["account"], row["t"], pct, resets_at)
+
+    return each_line(path, "", read)

@@ -40,6 +40,8 @@ TEXT = {
         "too_few": "Not enough data yet (needs {need} blocks on {days} days on each side):",
         "empty": "Not enough quota readings yet to compare anything.",
         "setup": "Claude Code is not being recorded yet. Run /quota-audit:setup in Claude Code.",
+        "setup_again": "Run /quota-audit:setup once more: your status line still has the setup of version 0.1.0, "
+        "and would break if {home} were deleted.",
         "unpriced": "Left out, no known price: {models}",
         "access": "It has to read the logs and settings of Claude Code and Codex and write to {home}. "
         "In a sandbox, allow this command to run outside it.",
@@ -61,6 +63,7 @@ TEXT = {
         "too_few": "数据还不够，暂时没法比（前后各要 {need} 段、{days} 天）：",
         "empty": "额度记录还太少，没法比较。",
         "setup": "Claude Code 还没开始记录，先在 Claude Code 里运行 /quota-audit:setup",
+        "setup_again": "请再运行一次 /quota-audit:setup：状态栏用的还是 0.1.0 的设置，删掉 {home} 就会坏",
         "unpriced": "没有公开价格、没算进去的模型：{models}",
         "access": "需要能读 Claude Code 和 Codex 的日志、设置，并能写 {home}。在沙箱里的话，要允许它到沙箱外运行",
         "alert": "额度验表：{meter}，{setup}，同样 1% 比之前少换 {change}。想看证据，直接说“出一份额度报告”。",
@@ -112,7 +115,7 @@ def outcome(finding: Finding, lang: str) -> str:
     )
 
 
-def summary(found, split: float, unpriced, recording: bool) -> str:
+def summary(found, split: float, unpriced, advice: str = "") -> str:
     lang = language()
     text = TEXT[lang]
     lines = []
@@ -132,8 +135,8 @@ def summary(found, split: float, unpriced, recording: bool) -> str:
         lines += [text["empty"], ""]
     if unpriced:
         lines.append(text["unpriced"].format(models=", ".join(unpriced)))
-    if not recording:
-        lines.append(text["setup"])
+    if advice:
+        lines.append(advice)
     return "\n".join(lines).rstrip()
 
 
@@ -165,8 +168,8 @@ def report(found, histories, split: float) -> str:
         "percentage ticks. Only blocks with the same model, client, speed and plan are compared.",
         f"- A change is reported when the median moved by {percent(MIN_CHANGE)} or more and the middle "
         "halves do not overlap.",
-        "- A change is only reported if most of it remains when any kind of token counts half or double, because "
-        "the vendor's own weights are not public.",
+        "- The vendor's own weights are not public. So a change is only reported if it points the same way when each "
+        "kind of token counts half or twice its price, and cached tokens nothing or twice, in every combination.",
         "- Rises with no local activity around them are left out. Usage elsewhere at the very same time as "
         "local work cannot be told apart and would make 1% look smaller.",
         f"- quota-audit {__version__}. No prompts, paths or account details are included.",

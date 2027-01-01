@@ -7,9 +7,9 @@ import unittest
 from unittest import mock
 
 from quota_audit import cli, verdict
-from quota_audit.blocks import histories
+from quota_audit.blocks import Block, histories
 from quota_audit.ledger import Ledger, Sample, Usage
-from quota_audit.pricing import cost, costs
+from quota_audit.pricing import KINDS, cost, costs
 from quota_audit.render import report
 
 DAY = verdict.DAY
@@ -60,6 +60,12 @@ class Vendor:
         return verdict.findings(self.histories, SPLIT)
 
 
+def eight_days(**spent):
+    """A period with one block a day that always bought the same dollars of each kind of token."""
+    spent = {**dict.fromkeys(KINDS, 0.0), **spent}
+    return verdict.Period([Block(START + day * DAY, points=1, spent=spent) for day in range(8)], unseen=0.0)
+
+
 def only(found):
     (finding,) = found
     return finding
@@ -105,8 +111,13 @@ class Verdict(unittest.TestCase):
         self.assertGreater(finding.after.unseen, 0.2)
 
     def test_other_work_is_not_mistaken_for_another_quota(self):
-        # What someone measured on a subscription: the quota charges cached tokens and cache writes about half.
-        for weights in ({"cache_read": 0.5, "write_5m": 0.5}, {"cache_read": 0}):
+        # The first is what someone measured on a subscription.
+        for weights in (
+            {"cache_read": 0.5, "write_5m": 0.5},
+            {"cache_read": 0},
+            {"cache_read": 0, "write_5m": 0.5},
+            {"cache_read": 0.5, "write_5m": 0.5, "output": 2},
+        ):
             for before, after in ((False, True), (True, False)):
                 vendor = Vendor(weights=weights)
                 for day in range(35):
@@ -114,6 +125,17 @@ class Verdict(unittest.TestCase):
                 finding = only(vendor.audit())
                 self.assertGreater(abs(finding.change), verdict.MIN_CHANGE)
                 self.assertEqual(finding.outcome, verdict.WORKLOAD)
+
+    def test_a_change_that_nearly_vanishes_with_other_weights_is_not_claimed(self):
+        for kind, amount, output, real in (
+            ("cache_read", 5, 9.9, False),
+            ("cache_read", 5, 9.5, True),
+            ("write_5m", 6, 10.7, False),
+            ("write_5m", 6, 10.5, True),
+        ):
+            full, less = eight_days(**{kind: 10}, output=10), eight_days(**{kind: amount}, output=output)
+            self.assertEqual(verdict.judge(full, less), verdict.SHRUNK if real else verdict.WORKLOAD)
+            self.assertEqual(verdict.judge(less, full), verdict.GREW if real else verdict.WORKLOAD)
 
     def test_a_cut_is_found_when_the_quota_has_other_weights_than_the_price_list(self):
         vendor = Vendor(weights={"cache_read": 0.5, "write_5m": 0.5})
@@ -134,6 +156,15 @@ class Verdict(unittest.TestCase):
             vendor.usage += [usage._replace(input=0, write_5m=0, cache_read=0) for usage in extra]
             found = {finding.setup: finding.outcome for finding in vendor.audit()}
             self.assertEqual(found["claude-opus-5-6 via cli"], outcome)
+
+    def test_responses_without_tokens_prove_nothing(self):
+        for empty in (lambda usage: usage.t < SPLIT, lambda usage: usage.t >= SPLIT):
+            vendor = Vendor()
+            for day in range(35):
+                vendor.work_day(day, rate=0.30)
+            nothing = dict.fromkeys(KINDS, 0)
+            vendor.usage = [usage._replace(**nothing) if empty(usage) else usage for usage in vendor.usage]
+            self.assertEqual(only(vendor.audit()).outcome, verdict.TOO_LITTLE)
 
     def test_a_reading_without_a_plan_belongs_to_the_plan_around_it(self):
         vendor = Vendor()

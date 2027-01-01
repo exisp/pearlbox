@@ -2,10 +2,10 @@
 
 from dataclasses import dataclass
 from datetime import date
+from itertools import product
 from statistics import median, quantiles
 
 from .blocks import MIXED, History, Meter
-from .pricing import KINDS
 
 DAY = 86400
 RECENT_DAYS = 7
@@ -16,11 +16,15 @@ MIN_BLOCKS = 8
 MIN_DAYS = 3
 MIN_CHANGE = 0.15
 MAX_UNSEEN_RISE = 0.10
-# Nobody outside knows how the vendor weighs cached tokens against output. When the work itself changed,
-# a wrong weight looks like a changed quota. So most of a change has to remain with any kind of token at half or
-# twice its price, and with cached tokens for free.
-DOUBTS = [("cache_read", 0), *((kind, times) for kind in KINDS for times in (0.5, 2))]
-DOUBT_CHANGE = 0.05  # what has to remain
+# Nobody outside knows what each kind of token weighs in the quota. When the work itself changed, a wrong weight
+# looks like a changed quota. So a change has to point the same way whether a kind of token counts half or twice its
+# price, and cached tokens nothing or twice, in every combination. Then it does so for the weights in between too.
+# In 821 large changes that came from other work alone, at most 0.5% was left.
+WEIGHTS = [
+    {"input": fresh, "write_5m": written, "write_1h": written, "cache_read": cached, "output": output}
+    for fresh, written, cached, output in product((0.5, 2), (0.5, 2), (0, 2), (0.5, 2))
+]
+MIN_LEFT = 0.03
 
 SHRUNK, GREW, STEADY = "shrunk", "grew", "steady"
 TOO_LITTLE, OUTSIDE, WORKLOAD = "too_little", "outside", "workload"
@@ -31,8 +35,8 @@ class Period:
     blocks: list
     unseen: float  # share of the meter's rise that happened while nothing ran here
 
-    def rate(self, *doubt) -> float:
-        return median(block.rate(*doubt) for block in self.blocks)
+    def rate(self, weights=None) -> float:
+        return median(block.rate(weights) for block in self.blocks)
 
     @property
     def days(self) -> int:
@@ -67,7 +71,7 @@ class Finding:
 
     @property
     def change(self) -> float:
-        return change(self.before, self.after)
+        return self.after.rate() / self.before.rate() - 1
 
 
 def findings(histories: dict, split: float, baseline_days: float = BASELINE_DAYS):
@@ -91,20 +95,19 @@ def period(history: History, setup: str, start: float, end: float) -> Period:
     return Period(blocks, unseen / (seen + unseen) if seen + unseen else 0.0)
 
 
-def change(before: Period, after: Period, *doubt) -> float:
-    return after.rate(*doubt) / before.rate(*doubt) - 1
-
-
 def judge(before: Period, after: Period) -> str:
     if not (before.enough and after.enough):
         return TOO_LITTLE
     (before_low, before_high), (after_low, after_high) = before.middle, after.middle
-    shrunk = change(before, after) <= -MIN_CHANGE and after_high < before_low
-    grew = change(before, after) >= MIN_CHANGE and after_low > before_high
+    factor = after.rate() / before.rate()
+    shrunk = factor <= 1 - MIN_CHANGE and after_high < before_low
+    grew = factor >= 1 + MIN_CHANGE and after_low > before_high
     if not (shrunk or grew):
         return STEADY
-    doubtful = [change(before, after, *doubt) for doubt in DOUBTS]
-    if max(doubtful) > -DOUBT_CHANGE if shrunk else min(doubtful) < DOUBT_CHANGE:
+    sides = [(before.rate(weights), after.rate(weights)) for weights in WEIGHTS]
+    if shrunk and any(new > old * (1 - MIN_LEFT) for old, new in sides):
+        return WORKLOAD
+    if grew and any(new < old * (1 + MIN_LEFT) for old, new in sides):
         return WORKLOAD
     # Work done elsewhere makes the local rate look worse, so it can fake a cut but not a raise.
     if shrunk and after.unseen > before.unseen + MAX_UNSEEN_RISE:

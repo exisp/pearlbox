@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 from quota_audit import claude, codex
-from quota_audit.ledger import Ledger
+from quota_audit.ledger import FREE, Ledger, Usage
 from quota_audit.pricing import cost
 
 
@@ -80,6 +80,7 @@ class Codex(unittest.TestCase):
                 codex_line(1, "session_meta", id="b", forked_from_id="a"),
                 codex_line(1, "session_meta", id="a"),
                 codex_line(1, "turn_context", model="gpt-5.5"),
+                codex_line(1, "token_usage_record", response_id="r1", usage=tokens(9000, 0, 500)),
                 count(1, 9000, 0, 500),
                 count(30, 9500, 0, 510),
             ]
@@ -95,7 +96,7 @@ class Codex(unittest.TestCase):
                 codex_line(3, "token_count", info={"total_token_usage": tokens(1000, 400, 50)}, rate_limits=LIMITS),
             ]
         )
-        self.assertEqual((len(samples), usages), (2, []))
+        self.assertEqual((len(samples), [usage.speed for usage in usages]), (2, [FREE]))
 
     def test_speed_is_standard_again_after_fast_mode(self):
         lines = [codex_line(1, "session_meta", id="a", originator="cli")]
@@ -104,8 +105,42 @@ class Codex(unittest.TestCase):
             lines.append(codex_line(second + 1, "token_usage_record", response_id=tier, usage=tokens(10, 0, 5)))
         self.assertEqual([usage.speed for usage in codex.read(lines)[1]], ["priority", "standard"])
 
+    def test_lines_of_an_unknown_shape_are_skipped(self):
+        good = codex_line(9, "token_usage_record", response_id="r", model="gpt-5.5", usage=tokens(10, 0, 5))
+        odd = [
+            codex_line(1, "session_meta").replace("{}", "null"),
+            codex_line(2, "token_usage_record", model="gpt-5.5"),
+            codex_line(2, "token_usage_record", response_id="x", usage="none"),
+            codex_line(3, "token_count", info={"total_token_usage": {"input_tokens": 5}}),
+            codex_line(3, "token_count", info="none", rate_limits=["none"]),
+            '["token_count"]',
+            '{"cut": "token_count',
+        ]
+        self.assertEqual([usage.id for usage in codex.read([*odd, good])[1]], ["r"])
+
 
 class Claude(unittest.TestCase):
+    def test_lines_of_an_unknown_shape_are_skipped(self):
+        row = {"type": "assistant", "uuid": "u", "timestamp": "2027-01-01T14:00:00Z"}
+        good = {**row, "message": {"id": "m", "model": "n", "usage": {"output_tokens": 1}}}
+        odd = [
+            {**row, "message": "usage"},
+            {**row, "message": {"id": "x", "usage": "none"}},
+            {**row, "message": {"id": "x", "usage": {"iterations": ["none"]}}},
+            {**good, "timestamp": None},
+            {**row, "attachment": "usage"},
+            {**row, "attachment": {"sent": "usage"}},
+            {**row, "attachment": {"came": ["usage"]}},
+            {"no": "uuid", "attachment": {"came": {"usage": {}}}},
+            ["usage", "uuid"],
+        ]
+        call = {**row, "attachment": {"came": {"usage": {"output_tokens": 1}}}}
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "log"
+            for read, last in ((claude.read_transcript, good), (claude.read_calls, call)):
+                log.write_text("\n".join(map(json.dumps, [*odd, last])))
+                self.assertEqual([usage.output for usage in read(log)], [1])
+
     def test_compaction_and_advisor_are_counted(self):
         used = {"input_tokens": 165, "cache_read_input_tokens": 32282, "output_tokens": 570, "iterations": []}
 
@@ -221,19 +256,23 @@ class Files(unittest.TestCase):
         ledger.db.close()
         self.assertNotIn(b"secret-project", self.path.read_bytes())
 
-    def test_a_ledger_of_0_1_0_loses_its_paths_and_keeps_its_readings(self):
+    def test_a_ledger_of_0_1_0_loses_its_paths_and_keeps_the_rest(self):
+        numbers = (1, 0, 0, 0, 1)
         Ledger(self.path).db.close()
-        with sqlite3.connect(self.path) as old:
-            old.execute("PRAGMA user_version = 0")
-            old.execute("INSERT INTO files VALUES (?, 1, 1)", (str(self.log),))
-            for tool in ("claude", "codex"):
-                old.execute("INSERT INTO usage VALUES (?, 'a', 5, 'm', 'c', 'standard', 1, 0, 0, 0, 1)", (tool,))
-        old.close()
-        for _ in range(2):
+        for _ in range(2):  # twice, because the plugin of the other tool may be updated later
+            with sqlite3.connect(self.path) as old:
+                old.execute("CREATE TABLE files (path TEXT PRIMARY KEY, size INTEGER, mtime REAL)")
+                old.execute("INSERT INTO files VALUES (?, 1, 1)", (str(self.log),))
+                for tool, id_, speed in (("claude", "a", "fast"), ("codex", "b", "default"), ("codex", "c", "default")):
+                    row = (tool, id_, 5, "m", "c", speed, *numbers)
+                    old.execute("INSERT OR IGNORE INTO usage VALUES (?,?,?,?,?,?,?,?,?,?,?)", row)
+            old.close()
             ledger = Ledger(self.path)
-            self.assertEqual((len(ledger.usage("claude", 0)), ledger.usage("codex", 0)), (1, []))
+            ledger.add(("log", 1, 1), [], [Usage("codex", "c", 5, "m", "c", FREE, *numbers)])
+            left = [(usage.id, usage.speed) for tool in ("claude", "codex") for usage in ledger.usage(tool, 0)]
+            self.assertEqual(left, [("a", "fast"), ("b", "standard")])
             ledger.db.close()
-        self.assertNotIn(b"secret-project", self.path.read_bytes())
+            self.assertNotIn(b"secret-project", self.path.read_bytes())
 
 
 if __name__ == "__main__":

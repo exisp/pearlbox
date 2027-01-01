@@ -55,10 +55,10 @@ class Block:
                 self.spent[kind] += dollars[kind]
                 self.tokens[kind] += getattr(usage, kind)
 
-    def rate(self, kind: str = "", times: float = 1) -> float:
-        """Dollars of work, at list prices, that one percent bought. One kind of token can be counted
-        `times` its price, to see whether a result hangs on that price."""
-        return (sum(self.spent.values()) + (times - 1) * self.spent.get(kind, 0)) / self.points
+    def rate(self, weights=None) -> float:
+        """Dollars of work, at list prices, that one percent bought. `weights` counts kinds of tokens at a multiple
+        of their price, to see whether a result hangs on those prices."""
+        return sum(dollars * (weights or {}).get(kind, 1) for kind, dollars in self.spent.items()) / self.points
 
     @property
     def tokens_per_point(self) -> float:
@@ -176,7 +176,7 @@ def walk(window, work: Work, history: History) -> None:
             if block.points < BLOCK_POINTS:
                 continue
             block.end = now.t
-            if block.priced and block.setups:
+            if block.priced and sum(block.spent.values()):
                 history.blocks.append(block)
         block = Block(start=now.t)
 

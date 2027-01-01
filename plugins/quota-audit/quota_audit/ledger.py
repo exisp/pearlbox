@@ -53,10 +53,12 @@ CREATE TABLE IF NOT EXISTS usage (
   PRIMARY KEY (tool, id)
 );
 CREATE INDEX IF NOT EXISTS usage_by_time ON usage (tool, t);
-CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, size INTEGER, mtime REAL);
+CREATE TABLE IF NOT EXISTS logs (name TEXT PRIMARY KEY, size INTEGER, mtime REAL);
 """
-# 0.1.0 stored plain paths, and counted Codex work that is free or under a wrong speed. Read those logs again.
-UPGRADE = "DELETE FROM files; DELETE FROM usage WHERE tool = 'codex'; VACUUM; PRAGMA user_version = 1;"
+# 0.1.0 kept plain paths in a table of this name, and may still do so from the plugin of the other tool.
+OLD_FILES = "SELECT 1 FROM sqlite_master WHERE name = 'files'"
+UPGRADE = "DROP TABLE files; UPDATE usage SET speed = 'standard' WHERE speed = 'default'; VACUUM;"
+FREE = "free"  # the speed of work that costs no quota
 
 
 def home() -> Path:
@@ -69,7 +71,7 @@ class Ledger:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(str(path), timeout=10)
         self.db.executescript(SCHEMA)
-        if self.db.execute("PRAGMA user_version").fetchone()[0] < 1:
+        if self.db.execute(OLD_FILES).fetchone():
             self.db.executescript(UPGRADE)
 
     def unread(self, path: Path, newer_than: float = 0):
@@ -81,7 +83,7 @@ class Ledger:
         except FileNotFoundError:  # cleaned up or compressed a moment ago
             return None
         name = hashlib.sha256(str(path).encode("utf-8", "surrogateescape")).hexdigest()[:32]
-        row = self.db.execute("SELECT size, mtime FROM files WHERE path = ?", (name,)).fetchone()
+        row = self.db.execute("SELECT size, mtime FROM logs WHERE name = ?", (name,)).fetchone()
         if stat.st_mtime < newer_than or row == (stat.st_size, stat.st_mtime):
             return None
         return name, stat.st_size, stat.st_mtime
@@ -93,15 +95,16 @@ class Ledger:
             # A streamed response is logged several times; the last line has the final output count.
             self.db.executemany(
                 "INSERT INTO usage VALUES (?,?,?,?,?,?,?,?,?,?,?) "
-                "ON CONFLICT (tool, id) DO UPDATE SET output = max(output, excluded.output)",
+                "ON CONFLICT (tool, id) DO UPDATE SET output = max(output, excluded.output), speed = excluded.speed",
                 usages,
             )
-            self.db.execute("INSERT OR REPLACE INTO files VALUES (?,?,?)", file)
+            self.db.execute("INSERT OR REPLACE INTO logs VALUES (?,?,?)", file)
 
     def samples(self, since: float):
         rows = self.db.execute("SELECT * FROM samples WHERE t >= ? ORDER BY t", (since,))
         return [Sample(*row) for row in rows]
 
     def usage(self, tool: str, since: float):
-        rows = self.db.execute("SELECT * FROM usage WHERE tool = ? AND t >= ? ORDER BY t", (tool, since))
+        query = "SELECT * FROM usage WHERE tool = ? AND t >= ? AND speed != ? ORDER BY t"
+        rows = self.db.execute(query, (tool, since, FREE))
         return [Usage(*row) for row in rows]

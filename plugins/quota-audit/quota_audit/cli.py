@@ -80,8 +80,8 @@ def a_week_ago() -> float:
 def run_check(options) -> int:
     split = options.split or a_week_ago()
     found, _, unpriced = audit(split)
-    recording = statusline.installed() or not claude.config_dir().exists()
-    print(render.summary(found, split, unpriced, recording))
+    advice = statusline.advice() if claude.config_dir().exists() else None
+    print(render.summary(found, split, unpriced, render.say(advice, home=home()) if advice else ""))
     return 0
 
 

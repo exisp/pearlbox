@@ -165,19 +165,42 @@ class StatusLine(unittest.TestCase):
         self.assertEqual(self.settings.read_text(), "{ // mine\n}")
         self.program("check")
 
-    def test_a_setup_made_by_0_1_0_is_taken_over(self):
+    def set_up_by_0_1_0(self, own):
+        """What the setup of 0.1.0 leaves, for a user with this status line or none."""
         folder = self.root / "my data"
-        own = {"type": "command", "command": "echo mine"}
-        for saved, back in ((own, {"statusLine": {**own, "padding": 1}}), (None, {})):
-            folder.mkdir(exist_ok=True)
-            (folder / "statusline.json").write_text(json.dumps({"original": saved}))
-            (folder / "recorder.py").write_bytes((PROGRAM.parent.parent / "quota_audit" / "recorder.py").read_bytes())
-            old = shlex.join([sys.executable, str(folder / "recorder.py")])
-            self.settings.write_text(json.dumps({"statusLine": {"type": "command", "padding": 1, "command": old}}))
-            self.assertEqual(self.draw("{}"), "mine" if saved else "")
-            for steps in (["--undo"], [], ["--undo"]):
-                self.program("setup", *steps)
-            self.assertEqual(json.loads(self.settings.read_text()), back)
+        folder.mkdir(exist_ok=True)
+        (folder / "statusline.json").write_text(json.dumps({"original": own}))
+        (folder / "recorder.py").write_text("print('old')")
+        backup = self.settings.with_name("settings.json.before-quota-audit")
+        backup.write_text(json.dumps({"statusLine": own} if own else {}))
+        line = {**(own or {"type": "command"}), "command": shlex.join([sys.executable, str(folder / "recorder.py")])}
+        self.settings.write_text(json.dumps({"statusLine": line}))
+        return folder, backup
+
+    def test_a_setup_made_by_0_1_0_is_taken_over(self):
+        for own in ({"type": "command", "command": "echo mine", "padding": 1}, None):
+            back = {"statusLine": own} if own else {}
+            for steps in ((["--undo"],), ([], ["--undo"])):
+                self.set_up_by_0_1_0(own)
+                self.assertIn("/quota-audit:setup once more", self.program("check"))
+                for step in steps:
+                    self.program("setup", *step)
+                self.assertEqual(json.loads(self.settings.read_text()), back)
+
+            folder, _ = self.set_up_by_0_1_0(own)
+            shutil.rmtree(folder)
+            self.program("setup", "--undo")
+            self.assertEqual(json.loads(self.settings.read_text()), back, "also when the data folder was deleted first")
+
+    def test_0_1_0_in_the_other_tool_does_no_harm_after_the_setup(self):
+        folder, backup = self.set_up_by_0_1_0({"type": "command", "command": "echo mine"})
+        backup.chmod(0o644)
+        self.program("setup")
+        self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+        (folder / "recorder.py").write_text("print('put back by the other plugin')")
+        self.assertEqual(self.draw(json.dumps(STATUS)), "mine")
+        self.assertEqual(len(self.recorded()), 1)
+        self.assertNotIn("/quota-audit:setup", self.program("check"))
 
     def test_check_works_on_an_empty_machine(self):
         self.assertIn("/quota-audit:setup", self.program("check"))

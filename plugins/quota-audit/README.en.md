@@ -60,9 +60,18 @@ The report is Markdown with numbers and the names of models, clients and plans. 
 2. **Blocks.** Vendors mostly show whole percentages, so a single percent is too coarse. Each block spans at least 5 points and starts and ends when the number ticks.
 3. **Like with like.** Only blocks with the same model, client, speed and plan are compared. A block with more than a tenth of another model is not used.
 4. **Clear changes only.** It takes 8 blocks on at least 3 days on each side, a median that moved by 15% or more, and middle halves that do not overlap.
-5. **A second yardstick.** Nobody outside knows how much each kind of token weighs in the quota. So every kind is counted again at half and at twice its price, and cached tokens as free. If the change does not survive all of that, the answer is "can't tell".
+5. **A second yardstick.** Nobody outside knows how much each kind of token weighs in the quota. So every kind is counted at half and at twice its price, cached tokens at nothing and at twice, in every combination. Only if all of them show a drop of at least 3% does the answer say "shrunk". Otherwise it is "can't tell".
 
-In a simulation of 320 users with an unchanged quota, checked every 6 hours for three months, half of them with weights that differ from the price list, there was no false alarm. The price is that it misses some real cuts. With similar work, it found a cut of the 5-hour quota by a third 58 times in 60, and a cut by a quarter about eight times in ten; if cached tokens turn out to be free, about half of either. The weekly quota moves slowly, so one week often gives too little data and the answer is "not enough data": compare around the same date again a few weeks later. If the quota shrinks while your work changes too, the answer is mostly "can't tell".
+In a simulation of 480 users with an unchanged quota, checked every 6 hours for three months, two thirds of them with weights that differ from the price list, nobody was wrongly told "shrunk" and one was wrongly told "grew".
+
+The price is that it misses real cuts. With similar work, and real weights not far from the price list, a smaller 5-hour quota was found this often:
+
+| Cut by | One week later | Three weeks later |
+| --- | --- | --- |
+| A third | 63% to 72% | 83% to 87% |
+| A quarter | 47% to 50% | 68% to 75% |
+
+If cached tokens turn out to be free, or the real weights are far from the price list, it is only about 40% and 30% even three weeks later. The weekly quota moves slowly, so one week often gives too little data and the answer is "not enough data": compare around the same date again a few weeks later. If the quota shrinks while your work changes too, the answer is mostly "can't tell".
 
 ## When it can't tell
 
@@ -79,7 +88,7 @@ In a simulation of 320 users with an unchanged quota, checked every 6 hours for 
 
 Everything stays in `~/.quota-audit`, and the program makes no network connections.
 
-Uninstall in this order: undo the setup, remove the plugin, then delete that folder. In another order nothing breaks: your own status line keeps showing, but `settings.json` still holds the command of this plugin.
+Uninstall in this order: undo the setup, remove the plugin, then delete that folder. In another order nothing breaks: your own status line keeps showing, but `settings.json` still holds the command of this plugin. A setup made by 0.1.0 lacks this protection until you run the setup once more; a check reminds you.
 
 ## Development
 

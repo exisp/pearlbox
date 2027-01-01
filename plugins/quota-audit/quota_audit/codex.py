@@ -7,7 +7,7 @@ import subprocess
 from datetime import datetime
 from pathlib import Path
 
-from .ledger import Ledger, Sample, Usage
+from .ledger import FREE, Ledger, Sample, Usage
 
 MARKERS = ('"session_meta"', '"turn_context"', '"thread_settings_applied"', '"token_usage_record"', '"token_count"')
 # A forked session starts with a copy of its parent's log, written within moments of its creation.
@@ -54,34 +54,36 @@ def read(lines):
             t = datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")).timestamp()
             body = row["payload"]
             kind = body.get("type") if row["type"] == "event_msg" else row["type"]
-        except (ValueError, KeyError, TypeError, AttributeError):
-            continue
 
-        if kind == "session_meta" and thread == "unknown":
-            thread, client = body.get("id") or thread, body.get("originator") or client
-            # Automatic approval review runs as a session of its own. ChatGPT plans do not charge for it.
-            free = body.get("thread_source") == "guardian_review"
-            if body.get("forked_from_id"):
-                forked_until = t + REPLAY_SECONDS
-        elif kind == "turn_context":
-            model = body.get("model") or model
-        elif kind == "thread_settings_applied":
-            speed = (body.get("thread_settings") or {}).get("service_tier") or "standard"
-            speed = "standard" if speed == "default" else speed  # logged after fast mode was turned off
-        elif kind == "token_usage_record":
-            recorded = True
-            usages.append(to_usage(body["response_id"], t, body.get("model") or model, client, speed, body["usage"]))
-        elif kind == "token_count":
-            now = (body.get("info") or {}).get("total_token_usage")
-            if now:
-                # Logs from before token_usage_record only have a running total.
-                if not recorded and t > forked_until and now != total:
-                    spent = {key: max(0, value - (total.get(key) or 0)) for key, value in now.items()}
-                    usages.append(to_usage(f"{thread}:{now['total_tokens']}", t, model, client, speed, spent))
-                total, recorded = now, False
-            if t > forked_until:
-                samples.extend(to_samples(t, body.get("rate_limits") or {}))
-    return samples, [] if free else usages
+            if kind == "session_meta" and thread == "unknown":
+                thread, client = body.get("id") or thread, body.get("originator") or client
+                # Automatic approval review runs as a session of its own. ChatGPT plans do not charge for it.
+                free = body.get("thread_source") == "guardian_review"
+                if body.get("forked_from_id"):
+                    forked_until = t + REPLAY_SECONDS
+            elif kind == "turn_context":
+                model = body.get("model") or model
+            elif kind == "thread_settings_applied":
+                speed = (body.get("thread_settings") or {}).get("service_tier") or "standard"
+                speed = "standard" if speed == "default" else speed  # logged after fast mode was turned off
+            elif kind == "token_usage_record":
+                recorded = True
+                if t > forked_until:
+                    tokens = to_usage(body["response_id"], t, body.get("model") or model, client, speed, body["usage"])
+                    usages.append(tokens)
+            elif kind == "token_count":
+                now = (body.get("info") or {}).get("total_token_usage")
+                if now:
+                    # Logs from before token_usage_record only have a running total.
+                    if not recorded and t > forked_until and now != total:
+                        spent = {key: max(0, value - (total.get(key) or 0)) for key, value in now.items()}
+                        usages.append(to_usage(f"{thread}:{now['total_tokens']}", t, model, client, speed, spent))
+                    total, recorded = now, False
+                if t > forked_until:
+                    samples.extend(to_samples(t, body.get("rate_limits") or {}))
+        except (ValueError, KeyError, TypeError, AttributeError):  # a line cut short, or of an unknown shape
+            continue
+    return samples, [usage._replace(speed=FREE) for usage in usages] if free else usages
 
 
 def to_usage(id_, t, model, client, speed, tokens) -> Usage:

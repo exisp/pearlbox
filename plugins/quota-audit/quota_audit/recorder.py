@@ -61,13 +61,6 @@ def record(status):
     return windows
 
 
-def saved_by_0_1_0():
-    try:
-        return json.loads((HERE / "statusline.json").read_text(encoding="utf-8"))["original"]["command"]
-    except (OSError, ValueError, KeyError, TypeError):
-        return ""
-
-
 def main():
     raw = sys.stdin.buffer.read()
     windows = {}
@@ -76,7 +69,7 @@ def main():
     except Exception:  # never let bookkeeping break the status line
         pass
 
-    own = sys.argv[1] if len(sys.argv) > 1 else saved_by_0_1_0()
+    own = sys.argv[1]
     if own:
         return subprocess.run(own, shell=True, input=raw, check=False).returncode
     labels = {"five_hour": "5h", "seven_day": "7d"}
