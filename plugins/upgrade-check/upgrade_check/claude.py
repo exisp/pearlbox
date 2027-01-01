@@ -22,6 +22,8 @@ from .server import stand_in
 
 PACKAGE = "@anthropic-ai/claude-code"
 COMMAND = "claude"
+# Where a company puts its own settings. They apply to every Claude Code on the computer, also to the ones tested here.
+MANAGED = ("/etc/claude-code", "/Library/Application Support/ClaudeCode")
 MARKERS = (
     "user-memory",
     "project-memory",
@@ -98,6 +100,7 @@ def probe(program: Path, root: Path, model=None) -> Facts:
             ANTHROPIC_API_KEY="none",
             DISABLE_AUTOUPDATER="1",
             CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
+            ENABLE_TOOL_SEARCH="true",  # before 2.1.304 it was off at any address but the vendor's
         )
     return read(bodies)
 
@@ -115,7 +118,8 @@ def read(bodies) -> Facts:
         arrived=arrived(MARKERS, turns, results),
         returned=returned(results),
     )
-    facts.arrived["cache"] = only_appends([history(turn) for turn in turns])
+    cached = all('"cache_control": {' in json.dumps(turn) for turn in turns)
+    facts.arrived["cache"] = cached and only_appends([history(turn) for turn in turns])
     return facts
 
 

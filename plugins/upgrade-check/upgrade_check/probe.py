@@ -2,11 +2,12 @@
 
 import json
 import os
-import signal
 import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from .process import run
 
 PROMPT = "upgrade-check probe"
 TIMEOUT = 120
@@ -43,28 +44,16 @@ def write(path: Path, text: str) -> Path:
 
 def launch(command, cwd: Path, home: Path, proxy: str, **extra) -> None:
     """Run one agent in a clean environment, so no account, key or setting of the user gets in."""
-    kept = {name: os.environ[name] for name in ("PATH", "LANG", "TMPDIR") if name in os.environ}
-    env = {**kept, "HOME": str(home), "HTTPS_PROXY": proxy, "HTTP_PROXY": proxy, "NO_PROXY": "127.0.0.1", **extra}
-    with subprocess.Popen(
-        [str(part) for part in command],
-        cwd=cwd,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        start_new_session=True,
-    ) as agent:
-        try:
-            output, _ = agent.communicate(timeout=TIMEOUT)
-        except subprocess.TimeoutExpired:
-            raise ProbeFailed(f"no answer within {TIMEOUT} seconds") from None
-        finally:
-            try:
-                os.killpg(agent.pid, signal.SIGKILL)  # including anything it left behind
-            except ProcessLookupError:
-                pass
-    if agent.returncode:
-        raise ProbeFailed(output.decode("utf-8", "replace")[-1000:].strip() or f"exit code {agent.returncode}")
+    env = {name: os.environ[name] for name in ("PATH", "LANG") if name in os.environ}
+    env.update(HOME=str(home), TMPDIR=str(home), HTTPS_PROXY=proxy, HTTP_PROXY=proxy, NO_PROXY="127.0.0.1", **extra)
+    try:
+        done = run([str(part) for part in command], TIMEOUT, subprocess.STDOUT, cwd=cwd, env=env)
+    except subprocess.TimeoutExpired:
+        raise ProbeFailed(f"no answer within {TIMEOUT} seconds") from None
+    except OSError as problem:
+        raise ProbeFailed(str(problem)) from None
+    if done.returncode:
+        raise ProbeFailed(done.stdout.decode("utf-8", "replace")[-1000:].strip() or f"exit code {done.returncode}")
 
 
 def size(value) -> int:

@@ -14,7 +14,7 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-24.04, python: "3.9" } # newer images no longer carry 3.9
-          - { os: ubuntu-latest, python: "3.14" }
+          - { os: ubuntu-latest, python: "3.14", npm: "12" } # it skips install scripts, which Claude Code needs
           - { os: macos-latest, python: "3.14" }
     runs-on: ${{ matrix.os }}
     steps:
@@ -24,12 +24,16 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: python -m unittest discover -s tests -t .
         working-directory: plugins/upgrade-check
+      - run: npm install --global npm@${{ matrix.npm }}
+        if: matrix.npm
       # The real programs, on a change that is known to be there. Exit code 1 means that it was found.
       - run: |
           code=0
           python scripts/upgrade-check codex --from 0.175.0 --to 0.176.0 | tee result.txt || code=${PIPESTATUS[0]}
           test "$code" = 1
           grep "LOST: the description of a personal skill" result.txt
-          python scripts/upgrade-check claude --from 2.1.339 --to 2.1.346
+          python scripts/upgrade-check claude --from 2.1.300 --to 2.1.346 | tee result.txt
+          # Both list the same tools, unless the older one takes the stand-in for a server that cannot search for tools.
+          ! grep "tools " result.txt
         shell: bash
         working-directory: plugins/upgrade-check

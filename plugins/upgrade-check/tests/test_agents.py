@@ -17,7 +17,10 @@ def claude_turns(events_of):
     body = {
         "model": "opus",
         "stream": True,
-        "system": [{"type": "text", "text": "x-anthropic-billing-header: 1"}, {"type": "text", "text": "You are..."}],
+        "system": [
+            {"type": "text", "text": "x-anthropic-billing-header: 1"},
+            {"type": "text", "text": "You are...", "cache_control": {"type": "ephemeral"}},
+        ],
         "tools": [{"name": "Bash"}, {"name": "Read"}],
         "messages": [{"role": "user", "content": mark("project-memory")}],
     }
@@ -56,6 +59,12 @@ class Claude(unittest.TestCase):
         turns[-1]["messages"][0]["content"] = "rewritten"
         self.assertFalse(claude.read(turns).arrived["cache"])
 
+    def test_a_cache_that_was_turned_off_is_noticed(self):
+        turns = claude_turns(lambda id_: 'Text about "cache_control": {} does not count.')
+        for turn in turns:
+            del turn["system"][1]["cache_control"]
+        self.assertFalse(claude.read(turns).arrived["cache"])
+
 
 class Codex(unittest.TestCase):
     def test_tools_are_found_in_both_places(self):
@@ -72,7 +81,16 @@ class Codex(unittest.TestCase):
         self.assertEqual(codex.call("shell-6K", {"exec": "custom"})["type"], "custom_tool_call")
         old = codex.call("shell-6K", {"exec_command": "function"})
         self.assertEqual((old["name"], json.loads(old["arguments"])), ("exec_command", {"cmd": "seq 1 1500"}))
-        self.assertEqual(codex.call("mcp-6K", {"exec_command": "function"})["name"], "mcp__probe__print_lines")
+
+    def test_the_mcp_tool_is_called_under_the_name_the_version_gave_it(self):
+        def called(**offered):
+            call = codex.call("mcp-6K", {"exec_command": "function", **offered})
+            return call.get("namespace"), call["name"]
+
+        self.assertEqual(called(mcp__probe__print_lines="function"), (None, "mcp__probe__print_lines"))  # 0.117.0
+        for space in ("mcp__probe__", "mcp__probe"):  # 0.121.0 and 0.136.0
+            self.assertEqual(called(**{f"{space}.print_lines": "function"}), (space, "print_lines"))
+        self.assertEqual(called(), ("mcp__probe", "print_lines"))  # 0.180.0 with gpt-5.5
 
     def test_outputs_are_measured_as_text_or_as_parts(self):
         body = {"model": "sol", "stream": True, "tools": [{"type": "function", "name": "exec_command"}], "input": []}

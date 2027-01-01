@@ -28,6 +28,13 @@ class Compare(unittest.TestCase):
         self.assertIn("LOST: the description of a project skill", words(facts(), facts(skill=False)))
         self.assertIn("CACHE", words(facts(), facts(cache=False)))
 
+    def test_what_neither_version_sends_is_named_and_not_called_the_same(self):
+        old, new = facts(skill=False, cache=False), facts(skill=False, cache=False)
+        self.assertEqual(compare(old, new).same, 2)
+        self.assertFalse(compare(old, new).warning)
+        self.assertIn("neither version sends the description of a project skill", words(old, new))
+        self.assertIn("the prompt cache applies in neither version", words(old, new))
+
     def test_only_growth_of_a_quarter_warns(self):
         self.assertFalse(compare(facts(), facts(shell=6000)).warning)
         self.assertFalse(compare(facts(), facts(shell=1000)).warning)
@@ -38,6 +45,12 @@ class Compare(unittest.TestCase):
         text = words(facts(tools=("Read", "Task")), facts(tools=("Read", "Agent"), model="n"))
         for part in ("Task", "Agent", "m → n"):
             self.assertIn(part, text)
+
+    def test_our_own_tool_is_not_news_when_its_name_changes(self):
+        names = ("mcp__probe__print_lines", "mcp__probe__.print_lines", "mcp__probe.print_lines")
+        for old, new in zip(names, names[1:]):
+            found = compare(facts(tools=[old]), facts(tools=[new]))
+            self.assertEqual(found.tools_gone + found.tools_new, [])
 
     def test_everything_checked_has_a_name_in_both_languages(self):
         self.assertEqual(render.TEXT["en"].keys(), render.TEXT["zh"].keys())

@@ -22,13 +22,15 @@ from .server import stand_in
 
 PACKAGE = "@openai/codex"
 COMMAND = "codex"
+MANAGED = ("/etc/codex",)  # see claude.py
 MARKERS = ("user-memory", "project-memory", "nested-memory", "user-skill", "project-skill", "developer-instructions")
+# Under any other name Codex leaves out the web tool, which is thousands of characters long.
 CONFIG = """\
 model_provider = "probe"
 developer_instructions = "{developer}"
 
 [model_providers.probe]
-name = "probe"
+name = "OpenAI"
 base_url = "{url}/v1"
 wire_api = "responses"
 env_key = "PROBE_KEY"
@@ -131,8 +133,11 @@ def call(name: str, offered: dict) -> dict:
             else f"text(await tools.{MCP_TOOL}({{count: {count}}}))"
         )
         return {"type": "custom_tool_call", "call_id": name, "name": "exec", "input": code}
-    if source == "mcp":
+    if source == "mcp" and MCP_TOOL in offered:
         return function(name, MCP_TOOL, count=count)
+    if source == "mcp":  # since 0.121 the server is a namespace, which some models only see after a search
+        spaces = [tool.rpartition(".")[0] for tool in offered if tool.endswith(".print_lines")]
+        return {**function(name, "print_lines", count=count), "namespace": (spaces or ["mcp__probe"])[0]}
     if "exec_command" in offered:
         return function(name, "exec_command", cmd=command)
     return function(name, "shell_command", command=command)

@@ -1,15 +1,19 @@
 """Command line: install two versions, run both against the stand-in, print what changed."""
 
 import argparse
+import os
+import signal
 import sys
 import tempfile
+import traceback
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import __version__, claude, codex, render
 from .compare import compare
-from .install import InstallFailed, install, installed, resolve
+from .install import InstallFailed, Npm, installed
 from .probe import ProbeFailed
+from .process import stop_all
 
 TOOLS = {"claude": ("Claude Code", claude), "codex": ("Codex", codex)}
 
@@ -26,11 +30,16 @@ def main(argv=None) -> int:
     parser.add_argument("--to", dest="new", metavar="VERSION", default="latest", help="default: the newest version")
     parser.add_argument("--model", help="run both versions with this model instead of their defaults")
     options = parser.parse_args(argv)
+    for number in (signal.SIGTERM, signal.SIGHUP):  # clean up, as after Ctrl-C
+        if signal.getsignal(number) == signal.SIG_DFL:
+            signal.signal(number, lambda number, _: sys.exit(128 + number))
     try:
         return run(options)
-    except InstallFailed as problem:
+    except (InstallFailed, OSError) as problem:
         print(problem, file=sys.stderr)
-        return 2
+    except Exception:  # Python would exit with 1, which has a meaning here
+        traceback.print_exc()
+    return 2
 
 
 def run(options) -> int:
@@ -39,23 +48,31 @@ def run(options) -> int:
     if not old:
         print(render.say("missing", tool=name), file=sys.stderr)
         return 2
-    versions = [resolve(agent.PACKAGE, version) for version in (old, options.new)]
-    if versions[0] == versions[1]:
-        print(render.say("newest", tool=name, version=versions[0]))
-        return 0
-    print(render.say("installing", tool=name, old=versions[0], new=versions[1]), file=sys.stderr)
+    with tempfile.TemporaryDirectory(prefix="upgrade-check-", dir=work_folder()) as top:
+        npm = Npm(Path(top) / "npm-cache")
+        versions = [npm.resolve(agent.PACKAGE, version) for version in (old, options.new)]
+        if versions[0] == versions[1]:
+            print(render.say("newest", tool=name, version=versions[0]))
+            return 0
+        for folder in agent.MANAGED:
+            if os.path.isdir(folder) and os.listdir(folder):
+                print(render.say("managed", folder=folder), file=sys.stderr)
+        print(render.say("installing", tool=name, old=versions[0], new=versions[1]), file=sys.stderr)
 
-    def check(version):
-        folder = Path(top) / version
-        program = install(agent.PACKAGE, version, agent.COMMAND, folder / "npm")
-        try:
-            return agent.probe(program, folder, options.model)
-        except ProbeFailed as problem:
-            return problem
+        def check(version):
+            folder = Path(top) / version
+            program = npm.install(agent.PACKAGE, version, agent.COMMAND, folder / "npm")
+            try:
+                return agent.probe(program, folder, options.model)
+            except ProbeFailed as problem:
+                return problem
 
-    with tempfile.TemporaryDirectory(prefix="upgrade-check-") as top:
         with ThreadPoolExecutor() as pool:
-            facts = list(pool.map(check, versions))
+            try:
+                facts = list(pool.map(check, versions))
+            except BaseException:  # also Ctrl-C: do not wait for the other version
+                stop_all()
+                raise
     failures = [(version, fact) for version, fact in zip(versions, facts) if isinstance(fact, ProbeFailed)]
     for version, problem in failures:
         print(render.say("failed", tool=name, version=version, reason=problem), file=sys.stderr)
@@ -64,3 +81,14 @@ def run(options) -> int:
     found = compare(*facts)
     print(render.result(name, versions, *facts, found))
     return 1 if found.warning else 0
+
+
+def work_folder() -> Path:
+    """The folder for temporary files. An agent may have pointed it into the scratch folder of its session, and
+    Claude Code sends no CLAUDE.md from there."""
+    folder = Path(tempfile.gettempdir())
+    if "scratchpad" in folder.parts:
+        for parent in folder.parents:
+            if parent.name.startswith("claude-"):
+                return parent
+    return folder

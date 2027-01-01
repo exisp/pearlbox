@@ -1,0 +1,101 @@
+"""The whole command, with a stand-in for npm that installs a stand-in for Codex."""
+
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from upgrade_check import cli
+from upgrade_check.install import InstallFailed, Npm
+
+PROGRAM = Path(__file__).parent.parent / "scripts" / "upgrade-check"
+# Like npm 12: answers with a list and does not run the package's own script, which puts the program in its place.
+NPM = """#!{python}
+import json, os, sys
+from pathlib import Path
+version = next(word for word in sys.argv if "codex@" in word).rpartition("@")[2]
+if sys.argv[1] == "view":
+    print(json.dumps({{"many": ["1.0.0", "1.0.1"], "none": []}}.get(version, [version])))
+else:
+    modules = Path(sys.argv[sys.argv.index("--prefix") + 1]) / "node_modules"
+    package = modules / "@openai" / "codex"
+    package.mkdir(parents=True)
+    (modules / ".bin").mkdir()
+    (package / "stub").write_text("not a program")
+    (package / "stub").chmod(0o755)
+    (package / "real").write_text("#!/bin/sh\\necho $$ > {root}/started; sleep 60")
+    (package / "real").chmod(0o755)
+    (modules / ".bin" / "codex").symlink_to(package / "stub")
+    script = {{}} if version.startswith("0.0.") else {{"scripts": {{"postinstall": "mv real stub"}}}}
+    (package / "package.json").write_text(json.dumps(script))
+"""
+
+
+class Command(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.work = self.root / "work"
+        for name in ("bin", "work"):
+            (self.root / name).mkdir()
+        npm = self.root / "bin" / "npm"
+        npm.write_text(NPM.format(python=sys.executable, root=self.root))
+        npm.chmod(0o755)
+        self.env = {"PATH": f"{self.root / 'bin'}:/usr/bin:/bin", "TMPDIR": str(self.work), "HOME": str(self.root)}
+
+    def start(self, old, new):
+        command = [sys.executable, str(PROGRAM), "codex", "--from", old, "--to", new]
+        return subprocess.Popen(command, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    def end_of(self, check, seconds):
+        try:
+            return check.communicate(timeout=seconds)
+        finally:
+            check.kill()
+
+    def test_a_program_that_cannot_start_is_not_taken_for_a_loss(self):
+        with self.start("0.0.1", "0.0.2") as check:
+            _, errors = self.end_of(check, 30)
+        self.assertEqual(check.returncode, 2, errors)
+        self.assertIn(b"Codex 0.0.1 did not run", errors)
+        self.assertEqual(list(self.work.iterdir()), [])
+
+    def test_nothing_stays_behind_when_it_is_stopped(self):
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(number), self.start("1.0.0", "2.0.0") as check:
+                started = self.root / "started"
+                deadline = time.time() + 30
+                while not (started.exists() and started.read_text().strip()) and time.time() < deadline:
+                    time.sleep(0.05)
+                check.send_signal(number)
+                self.end_of(check, 10)
+                self.assertNotIn(check.returncode, (0, 1, 2))
+                self.assertEqual(list(self.work.iterdir()), [])
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(int(started.read_text()), 0)
+                started.unlink()
+
+    def test_versions_are_found_and_installed_with_any_npm(self):
+        npm = Npm(self.root / "cache")
+        with mock.patch.dict(os.environ, self.env):
+            self.assertEqual(npm.resolve("@openai/codex", "1.0.0"), "1.0.0")
+            for version in ("many", "none"):
+                with self.assertRaises(InstallFailed):
+                    npm.resolve("@openai/codex", version)
+            program = npm.install("@openai/codex", "1.0.0", "codex", self.root / "app")
+        self.assertIn("sleep", program.read_text())
+
+    def test_it_works_outside_the_scratch_folder_of_an_agent(self):
+        for folder, expected in (
+            ("/tmp/claude-501/-home-me/0b8f/scratchpad/tmp", "/tmp/claude-501"),
+            ("/tmp/claude-501", "/tmp/claude-501"),
+            ("/home/me/scratchpad", "/home/me/scratchpad"),
+        ):
+            with mock.patch.object(tempfile, "gettempdir", lambda folder=folder: folder):
+                self.assertEqual(cli.work_folder(), Path(expected))
