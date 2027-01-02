@@ -8,7 +8,7 @@ from unittest import mock
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from upgrade_check import probe
+from upgrade_check import probe, process
 from upgrade_check.server import stand_in
 
 
@@ -42,8 +42,21 @@ class Launch(unittest.TestCase):
         time.sleep(2)
         self.assertFalse((self.root / "alive").exists())
 
+    def test_nothing_starts_after_the_check_was_stopped(self):
+        with mock.patch.object(process, "closed", False):
+            process.stop_all()
+            with self.assertRaises(RuntimeError):
+                self.run_python("open('alive', 'w')")
+        self.assertFalse((self.root / "alive").exists())
+        self.run_python("open('alive', 'w')")
+
 
 class StandIn(unittest.TestCase):
+    def test_it_does_not_look_up_names(self):
+        with mock.patch("socket.getfqdn", side_effect=AssertionError("slow on some Macs")):
+            with stand_in(lambda body: None) as (url, _):
+                self.assertRegex(url, r"^http://127\.0\.0\.1:\d+$")
+
     def test_it_records_what_it_answers_and_refuses_the_rest(self):
         with stand_in(lambda body: [{"type": "done"}] if "messages" in body else None) as (url, bodies):
             with urlopen(Request(url, b'{"stream": true, "messages": []}')) as reply:

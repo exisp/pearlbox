@@ -1,6 +1,6 @@
 {
   "name": "upgrade-check",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Before you upgrade Claude Code or Codex, checks whether the new version still sends your instructions to the model and how much more it sends.",
   "author": { "name": "exisp", "url": "https://github.com/exisp" },
   "homepage": "https://github.com/exisp/pearlbox/tree/main/plugins/upgrade-check",

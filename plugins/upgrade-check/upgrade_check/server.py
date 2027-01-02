@@ -4,9 +4,21 @@ It is also set as the proxy for everything else, where it refuses the connection
 """
 
 import json
+import sys
 import threading
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from socketserver import TCPServer
+
+
+class Server(ThreadingHTTPServer):
+    def server_bind(self):
+        TCPServer.server_bind(self)  # HTTPServer also looks up the name of this address, which takes 35 s on some Macs
+        self.server_name, self.server_port = self.server_address
+
+    def handle_error(self, *request):
+        if not isinstance(sys.exc_info()[1], ConnectionError):  # an agent that hangs up early is no news
+            super().handle_error(*request)
 
 
 @contextmanager
@@ -44,7 +56,7 @@ def stand_in(answer):
         def log_message(self, *_):
             pass
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server = Server(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         yield f"http://127.0.0.1:{server.server_port}", bodies
